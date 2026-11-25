@@ -4,6 +4,9 @@ import { Login } from './components/Login.jsx';
 import { DropZone } from './components/DropZone.jsx';
 import { FileList } from './components/FileList.jsx';
 
+// API 基址：同源（后端静态托管前端时为空）；跨域部署时构建期注入 VITE_API_BASE
+const API_BASE = import.meta.env?.VITE_API_BASE || '';
+
 const api = {
   token: localStorage.getItem('fcd_token') || null,
   set(token) {
@@ -12,7 +15,7 @@ const api = {
     else localStorage.removeItem('fcd_token');
   },
   async req(method, url, body) {
-    const res = await fetch(url, {
+    const res = await fetch(API_BASE + url, {
       method,
       headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
       body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,

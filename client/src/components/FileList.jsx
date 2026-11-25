@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
+const API_BASE = import.meta.env?.VITE_API_BASE || '';
 
 function fmtSize(bytes) {
   if (!bytes) return '0 B';
@@ -52,7 +53,7 @@ export function FileList({ zone, api }) {
 
   const download = async (row) => {
     try {
-      const res = await fetch(`/api/files/${row.id}/download`, {
+      const res = await fetch(`${API_BASE}/api/files/${row.id}/download`, {
         headers: { Authorization: `Bearer ${api.token}` },
       });
       if (!res.ok) throw new Error('下载失败');

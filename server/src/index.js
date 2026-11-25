@@ -28,6 +28,21 @@ function bootstrapAdmin() {
 bootstrapAdmin();
 
 const app = express();
+// CORS：同源部署（前端 dist 由本服务托管）时不跨域，CORS_ORIGIN 缺省 = 不注入头
+const CORS_ORIGIN = process.env.CORS_ORIGIN || '';
+if (CORS_ORIGIN) {
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', CORS_ORIGIN.includes('*') ? origin : CORS_ORIGIN);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    }
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+    next();
+  });
+}
 app.use(express.json());
 
 // ---------- 鉴权 ----------
