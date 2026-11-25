@@ -68,10 +68,11 @@ assert s == 200 and isinstance(j, list) and len(j) == 1, f"upload short failed {
 short_id = j[0]["id"]
 print(f"UPLOAD_SHORT ok: id={short_id} expires={j[0]['expires_at']}")
 
-# 4 列表
+# 4 列表（≥2：本轮新上传的 2 个必须在内；历史残留不影响断言）
 s, j = req("GET", "/api/files", headers=H)
-assert s == 200 and len(j) == 2, f"list failed {s} {j}"
-print(f"LIST ok: {len(j)} files")
+new_ids = [long_id, short_id]
+assert s == 200 and len(j) >= 2 and all(n in [x["id"] for x in j] for n in new_ids), f"list failed {s} {j}"
+print(f"LIST ok: {len(j)} files (本轮 {len(new_ids)} 个在册)")
 
 # 5 下载
 s, content = req("GET", f"/api/files/{long_id}/download", headers=H, raw=True)

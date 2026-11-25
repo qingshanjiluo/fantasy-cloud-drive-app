@@ -119,11 +119,18 @@ app.get('/api/admin/users', requireAuth, requireAdmin, (_req, res) => {
   res.json(db.prepare('SELECT id, email, is_admin, created_at FROM users').all());
 });
 
-// ---------- 静态托管前端构建产物（存在时） ----------
-const dist = path.resolve(process.cwd(), '..', 'client', 'dist');
-if (fs.existsSync(dist)) {
+// ---------- 静态托管前端构建产物（本地: client/dist；容器: /app/client/dist） ----------
+import { fileURLToPath } from 'node:url';
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const distCandidates = [
+  path.resolve(__dirname, '..', '..', 'client', 'dist'),
+  '/app/client/dist',
+];
+const dist = distCandidates.find((p) => fs.existsSync(path.join(p, 'index.html')));
+if (dist) {
   app.use(express.static(dist));
   app.get(/^\/(?!api\/).*/, (_req, res) => res.sendFile(path.join(dist, 'index.html')));
+  console.log(`[fcd] 前端静态目录: ${dist}`);
 }
 
 startCleanup(Number(process.env.CLEANUP_INTERVAL_MIN || 60) * 60 * 1000);
