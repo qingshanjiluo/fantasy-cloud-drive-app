@@ -1,0 +1,47 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html, body, #root {
+  height: 100%;
+}
+
+body {
+  background: #0A0A0A;
+  color: #fff;
+  font-family: 'Inter', system-ui, sans-serif;
+}
+
+/* 输入框聚焦：1px 强调色边框发光 */
+input:focus, select:focus, button:focus-visible {
+  outline: none;
+  border-color: #00E5FF !important;
+  box-shadow: 0 0 0 1px rgba(0, 229, 255, 0.5), 0 0 12px rgba(0, 229, 255, 0.25);
+}
+
+/* 拖拽中的全屏虚线框 */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(10, 10, 10, 0.85);
+}
+.drop-overlay .drop-box {
+  width: 80%;
+  height: 70%;
+  border: 3px dashed #00E5FF;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: monospace;
+  font-size: 20px;
+  letter-spacing: 4px;
+  color: #00E5FF;
+}

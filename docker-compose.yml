@@ -1,0 +1,22 @@
+services:
+  fantasy-cloud-drive:
+    image: ghcr.io/qingshanjiluo/fantasy-cloud-drive:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: fantasy-cloud-drive
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - PORT=8000
+      - STORAGE_DIR=/storage
+      - DATA_DIR=/app/data
+      - ADMIN_EMAIL=${ADMIN_EMAIL:-sifangzhiji@qq.com}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-Pipi20100817}
+      - JWT_SECRET=${JWT_SECRET}
+      - MAX_UPLOAD_MB=${MAX_UPLOAD_MB:-500}
+      - CLEANUP_INTERVAL_MIN=${CLEANUP_INTERVAL_MIN:-60}
+    volumes:
+      - ./storage:/storage
+      - ./data:/app/data

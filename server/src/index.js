@@ -1,0 +1,130 @@
+import express from 'express';
+import multer from 'multer';
+import fs from 'node:fs';
+import path from 'node:path';
+import { nanoid } from 'nanoid';
+import bcrypt from 'bcryptjs';
+import db from './db.js';
+import { signToken, requireAuth, requireAdmin } from './middleware/auth.js';
+import { startCleanup, lazilyPurgeUser } from './cleanup.js';
+
+const PORT = Number(process.env.PORT || 8000);
+const STORAGE_DIR = process.env.STORAGE_DIR || path.resolve(process.cwd(), '..', 'storage');
+fs.mkdirSync(STORAGE_DIR, { recursive: true });
+
+// 首次启动：通过环境变量初始化超级管理员（无公开注册入口）
+function bootstrapAdmin() {
+  const email = process.env.ADMIN_EMAIL || 'admin@fcd.local';
+  const password = process.env.ADMIN_PASSWORD || 'Fcd@FirstRun-2026';
+  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  if (!existing) {
+    db.prepare('INSERT INTO users (email, password_hash, is_admin) VALUES (?, ?, 1)').run(
+      email,
+      bcrypt.hashSync(password, 10)
+    );
+    console.log(`[boot] 已初始化超级管理员 ${email}`);
+  }
+}
+bootstrapAdmin();
+
+const app = express();
+app.use(express.json());
+
+// ---------- 鉴权 ----------
+app.post('/api/auth/login', (req, res) => {
+  const { email, password } = req.body || {};
+  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email || '');
+  if (!user || !bcrypt.compareSync(password || '', user.password_hash)) {
+    return res.status(401).json({ error: '账号或密码错误' });
+  }
+  res.json({ token: signToken(user), user: { email: user.email, is_admin: !!user.is_admin } });
+});
+
+app.get('/api/auth/me', requireAuth, (req, res) => {
+  res.json({ user: req.user });
+});
+
+// ---------- 上传（全区域拖拽上传） ----------
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: Number(process.env.MAX_UPLOAD_MB || 500) * 1024 * 1024 },
+});
+
+app.post('/api/files', requireAuth, upload.array('files', 20), (req, res) => {
+  const zone = req.body.zone === 'short' ? 'short' : 'long';
+  const ttl = req.body.ttl; // short 区：1h / 1d / 7d / 30d
+  const files = req.files || [];
+  if (!files.length) {
+    return res.status(400).json({ error: 'no files received' });
+  }
+  const ttlMap = { '1h': '+1 hours', '1d': '+1 days', '7d': '+7 days', '30d': '+30 days' };
+  const expiresAt =
+    zone === 'short' && ttlMap[ttl] ? db.prepare("SELECT datetime('now', ?) AS t").get(ttlMap[ttl]).t : null;
+
+  const insert = db.prepare(
+    `INSERT INTO files (user_id, zone, original_name, stored_name, size, expires_at) VALUES (?, ?, ?, ?, ?, ?)`
+  );
+  const insertedIds = [];
+  for (const f of req.files) {
+    const storedName = `${nanoid(16)}-${f.originalname.replace(/[\/\\<>:"|?*]/g, '_')}`;
+    fs.writeFileSync(path.join(STORAGE_DIR, storedName), f.buffer);
+    const r = insert.run(req.user.sub, zone, f.originalname, storedName, f.size, expiresAt);
+    insertedIds.push(Number(r.lastInsertRowid));
+  }
+  const rows = insertedIds.map((id) => db.prepare('SELECT * FROM files WHERE id = ?').get(id)).filter(Boolean);
+  res.json(rows);
+});
+
+// ---------- 列表（惰性删除：查询时校验过期） ----------
+app.get('/api/files', requireAuth, (req, res) => {
+  const purged = lazilyPurgeUser(req.user.sub);
+  if (purged) console.log(`[lazy] 用户 ${req.user.sub} 惰性删除 ${purged} 个到期文件`);
+  const zone = req.query.zone;
+  const rows = zone
+    ? db.prepare('SELECT id, zone, original_name, size, expires_at, created_at FROM files WHERE user_id=? AND zone=? ORDER BY created_at DESC').all(req.user.sub, zone)
+    : db.prepare('SELECT id, zone, original_name, size, expires_at, created_at FROM files WHERE user_id=? ORDER BY created_at DESC').all(req.user.sub);
+  res.json(rows);
+});
+
+// ---------- 下载 ----------
+app.get('/api/files/:id/download', requireAuth, (req, res) => {
+  lazilyPurgeUser(req.user.sub);
+  const row = db.prepare('SELECT * FROM files WHERE id=? AND user_id=?').get(req.params.id, req.user.sub);
+  if (!row) return res.status(404).json({ error: 'file not found or expired' });
+  const p = path.join(STORAGE_DIR, row.stored_name);
+  if (!fs.existsSync(p)) return res.status(410).json({ error: '物理文件已清理' });
+  res.download(p, row.original_name, (err) => {
+    if (err) res.status(500).json({ error: 'download failed' });
+  });
+});
+
+// ---------- 重命名 / 删除 ----------
+app.patch('/api/files/:id', requireAuth, (req, res) => {
+  const { name } = req.body || {};
+  db.prepare('UPDATE files SET original_name=? WHERE id=? AND user_id=?').run(name, req.params.id, req.user.sub);
+  res.json(db.prepare('SELECT * FROM files WHERE id=? AND user_id=?').get(req.params.id, req.user.sub));
+});
+
+app.delete('/api/files/:id', requireAuth, (req, res) => {
+  const row = db.prepare('SELECT * FROM files WHERE id=? AND user_id=?').get(req.params.id, req.user.sub);
+  if (!row) return res.status(404).json({ error: 'not found' });
+  db.prepare('DELETE FROM files WHERE id=?').run(row.id);
+  const p = path.join(STORAGE_DIR, row.stored_name);
+  if (fs.existsSync(p)) fs.unlinkSync(p);
+  res.json({ ok: true });
+});
+
+// ---------- 管理面（查看全量用户，私有制审计用） ----------
+app.get('/api/admin/users', requireAuth, requireAdmin, (_req, res) => {
+  res.json(db.prepare('SELECT id, email, is_admin, created_at FROM users').all());
+});
+
+// ---------- 静态托管前端构建产物（存在时） ----------
+const dist = path.resolve(process.cwd(), '..', 'client', 'dist');
+if (fs.existsSync(dist)) {
+  app.use(express.static(dist));
+  app.get(/^\/(?!api\/).*/, (_req, res) => res.sendFile(path.join(dist, 'index.html')));
+}
+
+startCleanup(Number(process.env.CLEANUP_INTERVAL_MIN || 60) * 60 * 1000);
+app.listen(PORT, () => console.log(`[fcd] 幻想云盘已启动 :${PORT}`));
