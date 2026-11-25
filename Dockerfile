@@ -1,4 +1,4 @@
-# 单阶段：构建前端 + 安装服务端依赖
+# 构建前端 + 安装服务端依赖
 FROM node:20-slim AS build
 WORKDIR /build
 COPY client /build/client
