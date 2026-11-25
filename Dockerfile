@@ -6,8 +6,8 @@ RUN cd client && npm install --no-audit --no-fund && npm run build
 COPY server /build/server
 RUN cd server && npm install --no-audit --no-fund --omit=dev
 
-# 运行
-FROM node:20-slim
+# 运行（node:sqlite 需要 Node >= 22.5）
+FROM node:22-slim
 WORKDIR /app
 COPY --from=build /build/server /app/server
 COPY --from=build /build/client/dist /app/client/dist
