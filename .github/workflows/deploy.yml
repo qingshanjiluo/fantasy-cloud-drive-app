@@ -8,6 +8,10 @@ on:
 jobs:
   build-push:
     runs-on: ubuntu-latest
+    env:
+      JWT_SECRET: ${{ secrets.JWT_SECRET }}
+      ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
+      ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
       - name: Set up Docker Buildx
@@ -38,10 +42,11 @@ jobs:
       JWT_SECRET: ${{ secrets.JWT_SECRET }}
       GHCR_USERNAME: ${{ github.repository_owner }}
       GHCR_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+      _DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
     steps:
       - uses: actions/checkout@v4
       - name: Deploy via SSH
-        if: env.DEPLOY_HOST != ''
+        if: env._DEPLOY_HOST != '' && env._DEPLOY_HOST != 'null'
         uses: appleboy/ssh-action@v1
         with:
           host: ${{ env.DEPLOY_HOST }}
