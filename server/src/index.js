@@ -14,15 +14,26 @@ fs.mkdirSync(STORAGE_DIR, { recursive: true });
 
 // 首次启动：通过环境变量初始化超级管理员（无公开注册入口）
 function bootstrapAdmin() {
-  const email = process.env.ADMIN_EMAIL || 'admin@fcd.local';
+  const email = String(process.env.ADMIN_EMAIL || 'admin@fcd.local').trim().toLowerCase();
   const password = process.env.ADMIN_PASSWORD || 'Fcd@FirstRun-2026';
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  const existing = db.prepare('SELECT id, password_hash FROM users WHERE lower(email) = ?').get(email);
   if (!existing) {
     db.prepare('INSERT INTO users (email, password_hash, is_admin) VALUES (?, ?, 1)').run(
       email,
       bcrypt.hashSync(password, 10)
     );
     console.log(`[boot] 已初始化超级管理员 ${email}`);
+  } else {
+    // 幂等修正：邮箱统一小写存库
+    if (db.prepare('SELECT email FROM users WHERE id = ?').get(existing.id).email !== email) {
+      db.prepare('UPDATE users SET email = ? WHERE id = ?').run(email, existing.id);
+      console.log(`[boot] 已归一邮箱大小写 -> ${email}`);
+    }
+    // 环境变量改了密码则同步（运维口径：ADMIN_PASSWORD 为准）
+    if (!bcrypt.compareSync(password, existing.password_hash)) {
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(password, 10), existing.id);
+      console.log('[boot] 已按 ADMIN_PASSWORD 重置管理员密码');
+    }
   }
 }
 bootstrapAdmin();
@@ -47,10 +58,15 @@ if (CORS_ORIGIN) {
 app.use(express.json({ type: ['application/json', 'text/plain'] }));
 
 // ---------- 鉴权 ----------
+// 邮箱归一：去空格 + 小写（避免 Sifangzhiji@qq.com 这类大小写差异导致查不到用户）
+const normEmail = (v) => String(v || '').trim().toLowerCase();
+
 app.post('/api/auth/login', (req, res) => {
-  const { email, password } = req.body || {};
-  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email || '');
-  if (!user || !bcrypt.compareSync(password || '', user.password_hash)) {
+  const body = req.body || {};
+  const email = normEmail(body.email);
+  const password = body.password;
+  const user = db.prepare('SELECT * FROM users WHERE lower(email) = ?').get(email);
+  if (!user || !bcrypt.compareSync(String(password || ''), user.password_hash)) {
     return res.status(401).json({ error: '账号或密码错误' });
   }
   res.json({ token: signToken(user), user: { email: user.email, is_admin: !!user.is_admin } });
@@ -144,8 +160,24 @@ const distCandidates = [
 ];
 const dist = distCandidates.find((p) => fs.existsSync(path.join(p, 'index.html')));
 if (dist) {
-  app.use(express.static(dist));
-  app.get(/^\/(?!api\/).*/, (_req, res) => res.sendFile(path.join(dist, 'index.html')));
+  // 缓存策略：index.html 永不缓存（否则旧 bundle 哈希会一直命中，前端改了看不到）
+  const noStore = (res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+  };
+  app.use(
+    express.static(dist, {
+      setHeaders(res, filePath) {
+        if (filePath.endsWith('index.html')) noStore(res);
+        else if (/[\\/]assets[\\/]/.test(filePath)) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      },
+    })
+  );
+  app.get(/^\/(?!api\/).*/, (_req, res) => {
+    noStore(res);
+    res.sendFile(path.join(dist, 'index.html'));
+  });
   console.log(`[fcd] 前端静态目录: ${dist}`);
 }
 
