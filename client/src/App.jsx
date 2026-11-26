@@ -1,133 +1,670 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api, fmtSize, token } from './api.js';
+import { Icon, ToastProvider, ConfirmProvider, useToast, useConfirm, Menu } from './ui.jsx';
 import { Login } from './components/Login.jsx';
-import { DropZone } from './components/DropZone.jsx';
 import { FileList } from './components/FileList.jsx';
+import { Preview } from './components/Preview.jsx';
+import { UploadPanel } from './components/UploadPanel.jsx';
+import { NewFolderDialog, RenameDialog, MoveDialog, ShareDialog } from './components/Dialogs.jsx';
+import { UsersPanel, ActivityPanel, SharesPanel, SettingsPanel } from './components/Panels.jsx';
+import { PublicShare } from './components/PublicShare.jsx';
 
-// API 基址：同源（后端静态托管前端时为空）；跨域部署时构建期注入 VITE_API_BASE
-const API_BASE = import.meta.env?.VITE_API_BASE || '';
+const TTL_OPTIONS = [
+  ['1h', '1 小时'], ['1d', '1 天'], ['7d', '7 天'], ['30d', '30 天'],
+];
+const TYPE_FILTERS = [
+  ['all', '全部'], ['image', '图片'], ['doc', '文档'], ['video', '视频'], ['audio', '音频'], ['archive', '压缩包'], ['other', '其他'],
+];
 
-const api = {
-  token: localStorage.getItem('fcd_token') || null,
-  set(token) {
-    this.token = token;
-    if (token) localStorage.setItem('fcd_token', token);
-    else localStorage.removeItem('fcd_token');
-  },
-  async req(method, url, body) {
-    const isForm = body instanceof FormData;
-    const headers = {};
-    if (this.token) headers.Authorization = `Bearer ${this.token}`;
-    // 关键：JSON 必须显式声明 Content-Type，否则 fetch 默认 text/plain，express.json() 不解析 → req.body 空
-    if (body !== undefined && body !== null && !isForm) headers['Content-Type'] = 'application/json';
-    const res = await fetch(API_BASE + url, {
-      method,
-      headers,
-      body: isForm ? body : body !== undefined && body !== null ? JSON.stringify(body) : undefined,
-    });
-    if (res.status === 401) {
-      // 仅当本次请求带了 token 才清空登录态；登录接口自身的 401 是「账号或密码错误」
-      if (this.token) this.set(null);
-      const msg = (await res.json().catch(() => ({}))).error;
-      const err = new Error(msg || '账号或密码错误');
-      err.status = 401;
-      throw err;
-    }
-    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
-    return res.json();
-  },
-};
+function useLocalState(key, initial) {
+  const [v, setV] = useState(() => {
+    const raw = localStorage.getItem(key);
+    return raw !== null ? raw : initial;
+  });
+  useEffect(() => { localStorage.setItem(key, String(v)); }, [key, v]);
+  return [v, setV];
+}
 
-export default function App() {
-  const [loggedIn, setLoggedIn] = useState(false);
+function Shell() {
+  const toast = useToast();
+  const confirm = useConfirm();
+
+  /* ---- 会话 ---- */
   const [user, setUser] = useState(null);
-  const [zone, setZone] = useState('long');
-  const [ttl, setTtl] = useState('1d');
-  const [uploading, setUploading] = useState(0);
-
-  const refresh = useCallback(async () => {
-    try {
-      const u = await api.req('GET', '/api/auth/me');
-      setUser(u.user);
-      setLoggedIn(true);
-    } catch {
-      setLoggedIn(false);
-    }
-  }, []);
+  const [booted, setBooted] = useState(false);
+  const [theme, setTheme] = useLocalState('fcd_theme', 'light');
+  useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
 
   useEffect(() => {
-    if (api.token) refresh();
-  }, [refresh]);
+    if (!token.get()) { setBooted(true); return; }
+    api.get('/api/auth/me').then((d) => setUser(d.user)).catch(() => token.set('')).finally(() => setBooted(true));
+  }, []);
 
-  if (!loggedIn) return <Login onOk={(u) => { setUser(u); setLoggedIn(true); }} api={api} />;
+  /* ---- 视图 ---- */
+  const [view, setView] = useState('files');          // files | starred | trash | shares | users | activity | settings
+  const [zone, setZone] = useLocalState('fcd_zone', 'all'); // all | long | short
+  const [ttl, setTtl] = useLocalState('fcd_ttl', '1d');
+  const [typeFilter, setTypeFilter] = useState('all');
+  const [query, setQuery] = useState('');
+  const [debouncedQ, setDebouncedQ] = useState('');
+  const [sort, setSort] = useLocalState('fcd_sort', 'created_at');
+  const [dir, setDir] = useLocalState('fcd_dir', 'desc');
+  const [viewMode, setViewMode] = useLocalState('fcd_view', 'list');
 
-  const onUploaded = async (zoneSel, ttlSel, files, onProgress) => {
-    const fd = new FormData();
-    files.forEach((f) => fd.append('files', f));
-    fd.append('zone', zoneSel);
-    if (zoneSel === 'short') fd.append('ttl', ttlSel);
-    setUploading((n) => n + 1);
-    try {
-      await api.req('POST', '/api/files', fd);
-    } finally {
-      setUploading((n) => n - 1);
+  const [parent, setParent] = useState(null);
+  const [crumbs, setCrumbs] = useState([]);
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [stats, setStats] = useState(null);
+  const [selected, setSelected] = useState(() => new Set());
+  const anchorRef = useRef(null);
+
+  /* ---- 面板 ---- */
+  const [preview, setPreview] = useState(null);
+  const [uploads, setUploads] = useState([]);
+  const [showUploads, setShowUploads] = useState(false);
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [renameItem, setRenameItem] = useState(null);
+  const [moveTargets, setMoveTargets] = useState(null); // {ids:[]}
+  const [shareItem, setShareItem] = useState(null);
+  const [menu, setMenu] = useState(null); // {anchor, items}
+  const [dragging, setDragging] = useState(false);
+
+  const fileInput = useRef(null);
+  const folderInput = useRef(null);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQ(query.trim()), 250);
+    return () => clearTimeout(t);
+  }, [query]);
+
+  /* ---- 数据加载 ---- */
+  const load = useCallback(async () => {
+    if (view === 'files' || view === 'starred' || view === 'trash') {
+      setLoading(true);
+      const params = new URLSearchParams();
+      if (debouncedQ) params.set('q', debouncedQ);
+      if (zone !== 'all' && view !== 'trash' && view !== 'starred') params.set('zone', zone);
+      if (typeFilter !== 'all') params.set('type', typeFilter);
+      if (view === 'starred') params.set('starred', '1');
+      if (view === 'trash') params.set('trash', '1');
+      else if (parent) params.set('parent', parent);
+      params.set('sort', sort);
+      params.set('dir', dir);
+      try {
+        const data = await api.get(`/api/files?${params.toString()}`);
+        setItems(data.items || []);
+        setCrumbs(data.crumbs || []);
+      } catch (e) {
+        if (e.status === 401) setUser(null);
+        else toast.err(e.message);
+      } finally {
+        setLoading(false);
+      }
     }
-    onProgress?.(100);
-    window.dispatchEvent(new Event('fcd:refresh'));
+    api.get('/api/stats').then(setStats).catch(() => {});
+  }, [view, zone, typeFilter, debouncedQ, parent, sort, dir, toast]);
+
+  useEffect(() => { if (user) load(); }, [user, load]);
+  useEffect(() => { setSelected(new Set()); anchorRef.current = null; }, [view, parent, zone, typeFilter, debouncedQ]);
+
+  /* ---- 选择 ---- */
+  const toggle = (it, e) => {
+    const next = new Set(selected);
+    if (e?.shiftKey && anchorRef.current) {
+      const ids = items.map((x) => x.id);
+      const a = ids.indexOf(anchorRef.current);
+      const b = ids.indexOf(it.id);
+      if (a !== -1 && b !== -1) {
+        const [lo, hi] = a < b ? [a, b] : [b, a];
+        for (let i = lo; i <= hi; i++) next.add(ids[i]);
+        setSelected(next);
+        return;
+      }
+    }
+    if (next.has(it.id)) next.delete(it.id);
+    else next.add(it.id);
+    anchorRef.current = it.id;
+    setSelected(next);
+  };
+  const selectAll = () => setSelected(new Set(items.map((i) => i.id)));
+  const clearSel = () => setSelected(new Set());
+  const selectedItems = useMemo(() => items.filter((i) => selected.has(i.id)), [items, selected]);
+
+  /* ---- 上传 ---- */
+  const runJobs = async (jobs) => {
+    for (const job of jobs) {
+      setUploads((prev) => prev.map((u) => (u.id === job.id ? { ...u, status: 'uploading' } : u)));
+      try {
+        const fd = new FormData();
+        fd.append('zone', zone === 'short' ? 'short' : 'long');
+        if (zone === 'short') fd.append('ttl', ttl);
+        if (parent) fd.append('parent_id', String(parent));
+        fd.append('files', job.file, job.file.name);
+        if (job.relPath) fd.append('paths', JSON.stringify([job.relPath]));
+        await api.upload(fd, {
+          signal: job.controller.signal,
+          onProgress: (p) => setUploads((prev) => prev.map((u) => (u.id === job.id ? { ...u, progress: p } : u))),
+        });
+        setUploads((prev) => prev.map((u) => (u.id === job.id ? { ...u, status: 'done', progress: 100 } : u)));
+      } catch (e) {
+        setUploads((prev) => prev.map((u) => (u.id === job.id ? { ...u, status: e.message === '已取消' ? 'canceled' : 'error', error: e.message } : u)));
+      }
+    }
+    load();
   };
 
+  const pushUploads = (entries) => {
+    const jobs = entries.map((f) => ({
+      id: Math.random().toString(36).slice(2),
+      name: f.relPath || f.file.name,
+      size: f.file.size,
+      progress: 0,
+      status: 'queued',
+      file: f.file,
+      relPath: f.relPath,
+      controller: new AbortController(),
+    }));
+    setUploads((prev) => [...jobs, ...prev]);
+    setShowUploads(true);
+    runJobs(jobs);
+  };
+
+  const handleFiles = (fileList) => {
+    const arr = [...fileList].map((f) => ({ file: f, relPath: f.webkitRelativePath || null }));
+    if (arr.length) pushUploads(arr);
+  };
+
+  /* ---- 拖拽（含目录） ---- */
+  useEffect(() => {
+    let depth = 0;
+    const enter = (e) => { e.preventDefault(); depth += 1; if (depth === 1) setDragging(true); };
+    const leave = (e) => { e.preventDefault(); depth -= 1; if (depth <= 0) { depth = 0; setDragging(false); } };
+    const drop = async (e) => {
+      e.preventDefault();
+      depth = 0;
+      setDragging(false);
+      const dt = e.dataTransfer;
+      if (!dt) return;
+      const itemEntries = [...dt.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
+      if (itemEntries.length && itemEntries.some((en) => en.isDirectory)) {
+        const collected = [];
+        const walk = async (entry, prefix) => {
+          if (entry.isFile) {
+            const file = await new Promise((res) => entry.file(res));
+            collected.push({ file, relPath: prefix ? `${prefix}/${file.name}` : file.name });
+          } else if (entry.isDirectory) {
+            const reader = entry.createReader();
+            const readAll = () => new Promise((res) => reader.readEntries(res));
+            let batch = await readAll();
+            while (batch.length) {
+              for (const child of batch) await walk(child, prefix ? `${prefix}/${entry.name}` : entry.name);
+              batch = await readAll();
+            }
+          }
+        };
+        for (const en of itemEntries) await walk(en, '');
+        if (collected.length) pushUploads(collected);
+        return;
+      }
+      if (dt.files?.length) handleFiles(dt.files);
+    };
+    const over = (e) => e.preventDefault();
+    window.addEventListener('dragenter', enter);
+    window.addEventListener('dragleave', leave);
+    window.addEventListener('dragover', over);
+    window.addEventListener('drop', drop);
+    return () => {
+      window.removeEventListener('dragenter', enter);
+      window.removeEventListener('dragleave', leave);
+      window.removeEventListener('dragover', over);
+      window.removeEventListener('drop', drop);
+    };
+  }, [zone, ttl, parent]);
+
+  /* ---- 操作 ---- */
+  const download = async (it) => {
+    try { await api.download(`/api/files/${it.id}/download`, it.original_name); }
+    catch (e) { toast.err(e.message); }
+  };
+  const zipDownload = async (ids) => {
+    try {
+      await api.download(`/api/zip?ids=${ids.join(',')}`, 'fcd-export.zip');
+      toast.ok('打包完成');
+    } catch (e) { toast.err(e.message); }
+  };
+
+  const doDelete = async (ids) => {
+    if (!ids?.length) return;
+    const ok = await confirm({
+      title: view === 'trash' ? '彻底删除' : '移入回收站',
+      message: view === 'trash'
+        ? `将永久删除 ${ids.length} 项，不可恢复。`
+        : `将把 ${ids.length} 项移入回收站（30 天后自动清除）。`,
+      danger: true,
+      confirmText: '确认',
+    });
+    if (!ok) return;
+    try {
+      if (ids.length === 1) await api.del(`/api/files/${ids[0]}${view === 'trash' ? '?hard=1' : ''}`);
+      else await api.post('/api/files/batch', { ids, op: view === 'trash' ? 'purge' : 'delete' });
+      toast.ok('已处理');
+      clearSel();
+      load();
+    } catch (e) { toast.err(e.message); }
+  };
+
+  const doRestore = async (ids) => {
+    try {
+      await api.post('/api/files/batch', { ids, op: 'restore' });
+      toast.ok('已还原');
+      clearSel();
+      load();
+    } catch (e) { toast.err(e.message); }
+  };
+
+  const doStar = async (it) => {
+    try {
+      await api.patch(`/api/files/${it.id}`, { starred: !it.starred });
+      load();
+    } catch (e) { toast.err(e.message); }
+  };
+
+  const createFolder = async (name) => {
+    try {
+      await api.post('/api/folders', { name, parent_id: parent, zone, ttl });
+      toast.ok('目录已创建');
+      setNewFolderOpen(false);
+      load();
+    } catch (e) { toast.err(e.message); }
+  };
+
+  const rename = async (name) => {
+    try {
+      await api.patch(`/api/files/${renameItem.id}`, { name });
+      toast.ok('已重命名');
+      setRenameItem(null);
+      load();
+    } catch (e) { toast.err(e.message); }
+  };
+
+  const move = async (target) => {
+    if (!moveTargets) return;
+    const ids = moveTargets.ids;
+    try {
+      if (ids.length === 1) await api.patch(`/api/files/${ids[0]}`, { parent_id: target });
+      else await api.post('/api/files/batch', { ids, op: 'move', parent_id: target });
+      toast.ok('已移动');
+      setMoveTargets(null);
+      clearSel();
+      load();
+    } catch (e) { toast.err(e.message); }
+  };
+
+  const openItem = (it) => {
+    if (it.is_folder) { setParent(it.id); return; }
+    setPreview(it);
+  };
+
+  const onContext = (e, it, mode) => {
+    if (mode === 'download') { e.preventDefault(); download(it); return; }
+    if (mode === 'restore') { e.preventDefault(); doRestore([it.id]); return; }
+    if (mode === 'purge') { e.preventDefault(); doDelete([it.id]); return; }
+    if (mode !== 'menu') return;
+    e.preventDefault();
+    e.stopPropagation();
+    const anchor = {
+      x: Math.min(e.clientX || e.pageX, window.innerWidth - 200),
+      y: Math.min(e.clientY || e.pageY, window.innerHeight - 320),
+    };
+    const menuItems = view === 'trash'
+      ? [
+        { label: '还原', icon: 'check', onClick: () => doRestore([it.id]) },
+        { label: '彻底删除', icon: 'trash', danger: true, onClick: () => doDelete([it.id]) },
+      ]
+      : [
+        ...(it.is_folder ? [{ label: '打开', icon: 'folder', onClick: () => openItem(it) }] : [{ label: '预览', icon: 'eye', onClick: () => setPreview(it) }]),
+        { label: '下载', icon: 'download', onClick: () => download(it) },
+        { label: '分享', icon: 'share', onClick: () => setShareItem(it) },
+        { label: '重命名', icon: 'text', onClick: () => setRenameItem(it) },
+        { label: '移动到…', icon: 'move', onClick: () => setMoveTargets({ ids: [it.id] }) },
+        { label: it.starred ? '取消收藏' : '收藏', icon: 'star', onClick: () => doStar(it) },
+        { label: '移入回收站', icon: 'trash', danger: true, onClick: () => doDelete([it.id]) },
+      ];
+    setMenu({ anchor, items: menuItems });
+  };
+
+  /* ---- 快捷键 ---- */
+  useEffect(() => {
+    const onKey = (e) => {
+      const tag = document.activeElement?.tagName;
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
+      if (e.key === '/') { e.preventDefault(); document.getElementById('fcd-search')?.focus(); }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); selectAll(); }
+      if (e.key === 'Escape') { clearSel(); setMenu(null); }
+      if (e.key === 'Delete' && selected.size) doDelete([...selected]);
+      if (e.key === 'Enter' && selected.size === 1) openItem(selectedItems[0]);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selected, selectedItems, view, items]);
+
+  if (!booted) {
+    return <div className="grid min-h-screen place-items-center bg-ivory mono text-[12px] text-muted">载入中 ···</div>;
+  }
+  if (!user) return <Login onDone={(u) => setUser(u)} />;
+
+  const navItems = [
+    { id: 'files', label: '全部文件', icon: 'folder' },
+    { id: 'starred', label: '收藏', icon: 'star' },
+    { id: 'trash', label: '回收站', icon: 'trash' },
+    { id: 'shares', label: '分享', icon: 'share' },
+  ];
+  const adminItems = [
+    { id: 'users', label: '用户管理', icon: 'users' },
+    { id: 'activity', label: '活动记录', icon: 'activity' },
+    { id: 'settings', label: '设置', icon: 'settings' },
+  ];
+  const usedPct = stats?.used_pct ?? 0;
+
   return (
-    <div className="min-h-screen bg-ink text-white">
-      <header className="flex items-center justify-between border-b border-hair px-6 py-4">
-        <h1 className="text-sm font-bold tracking-[0.3em] text-amber">幻想云盘</h1>
-        <div className="flex items-center gap-4">
-          <span className="font-mono text-xs text-white/50">{user?.email}</span>
-          <button
-            onClick={() => { api.set(null); setLoggedIn(false); }}
-            className="border border-hair px-3 py-1 font-mono text-xs text-white/60 hover:text-accent"
-          >
-            退出
-          </button>
-        </div>
-      </header>
-
-      <DropZone onUploaded={onUploaded} zone={zone} ttl={ttl} />
-
-      <section className="mx-auto max-w-4xl px-6 py-8">
-        <div className="mb-4 flex items-center justify-between">
-          <div className="flex gap-2">
-            {['long', 'short'].map((z) => (
-              <button
-                key={z}
-                onClick={() => setZone(z)}
-                className={`border px-4 py-1.5 font-mono text-xs ${
-                  zone === z ? 'border-accent text-accent' : 'border-hair text-white/50'
-                }`}
-              >
-                {z === 'long' ? '长存区' : '短存区'}
-              </button>
-            ))}
-            {zone === 'short' && (
-              <select
-                value={ttl}
-                onChange={(e) => setTtl(e.target.value)}
-                className="border border-hair bg-ink px-2 py-1 font-mono text-xs text-white/70"
-              >
-                <option value="1h">1小时</option>
-                <option value="1d">1天</option>
-                <option value="7d">7天</option>
-                <option value="30d">30天</option>
-              </select>
-            )}
+    <div className="flex min-h-screen bg-ivory">
+      {/* 侧栏 */}
+      <aside className="hidden w-[248px] flex-none flex-col border-r border-hair bg-surface px-4 py-5 lg:flex">
+        <div className="flex items-center gap-2.5 px-2">
+          <span className="text-brass"><Icon name="logo" size={17} /></span>
+          <div>
+            <div className="serif text-[15px] leading-none">幻想云盘</div>
+            <div className="eyebrow mt-1">Fantasy Cloud</div>
           </div>
-          {uploading > 0 && (
-            <span className="font-mono text-xs text-accent">
-              上传中 {uploading} ···
-            </span>
-          )}
         </div>
-        <FileList zone={zone} api={api} />
-      </section>
+
+        <div className="mt-7 space-y-0.5">
+          {navItems.map((n) => (
+            <button
+              key={n.id}
+              className="nav-item"
+              data-active={view === n.id}
+              onClick={() => {
+                setView(n.id);
+                setParent(null);
+                setTypeFilter('all');
+                setQuery('');
+              }}
+            >
+              <span className="nav-dot" />
+              <Icon name={n.icon} size={14} />
+              <span className="flex-1">{n.label}</span>
+              {n.id === 'trash' && stats?.trash ? <span className="mono text-[10px] text-muted">{stats.trash}</span> : null}
+              {n.id === 'starred' && stats?.starred ? <span className="mono text-[10px] text-muted">{stats.starred}</span> : null}
+            </button>
+          ))}
+        </div>
+
+        <div className="mt-6 px-3">
+          <div className="eyebrow">存储</div>
+          <div className="mt-2 h-[3px] w-full bg-hair">
+            <div className="h-[3px] transition-all" style={{ width: `${usedPct}%`, background: 'var(--brass)' }} />
+          </div>
+          <div className="mt-2 flex justify-between mono text-[10.5px] text-muted">
+            <span>{fmtSize(stats?.bytes || 0)}</span>
+            <span>{fmtSize(stats?.quota || 0)}</span>
+          </div>
+          <div className="mt-1 mono text-[10px] text-muted">
+            {stats?.files || 0} 个文件 · {stats?.folders || 0} 个目录
+          </div>
+        </div>
+
+        <div className="mt-6 space-y-0.5">
+          <div className="px-3"><span className="eyebrow">管理</span></div>
+          {adminItems.map((n) => (
+            <button
+              key={n.id}
+              className="nav-item"
+              data-active={view === n.id}
+              onClick={() => setView(n.id)}
+              disabled={n.id === 'users' && !user.is_admin}
+              style={{ opacity: n.id === 'users' && !user.is_admin ? 0.4 : 1 }}
+            >
+              <span className="nav-dot" />
+              <Icon name={n.icon} size={14} />
+              <span className="flex-1">{n.label}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="mt-auto border-t border-hair pt-4">
+          <div className="flex items-center justify-between px-2">
+            <div className="min-w-0">
+              <div className="truncate text-[12.5px]">{user.display_name || user.email}</div>
+              <div className="mono truncate text-[10px] text-muted">{user.is_admin ? '管理员' : '成员'}</div>
+            </div>
+            <div className="flex gap-1">
+              <button className="btn btn-ghost btn-sm" title="切换主题" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>
+                <Icon name={theme === 'light' ? 'moon' : 'sun'} size={13} />
+              </button>
+              <button
+                className="btn btn-ghost btn-sm"
+                title="退出"
+                onClick={() => {
+                  confirm({ title: '退出登录', message: '确认退出当前账号？', confirmText: '退出' }).then((ok) => {
+                    if (ok) { token.set(''); setUser(null); }
+                  });
+                }}
+              >
+                <Icon name="chevron" size={13} />
+              </button>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* 主区 */}
+      <main className="flex min-w-0 flex-1 flex-col">
+        {/* 顶栏 */}
+        <header className="sticky top-0 z-20 border-b border-hair bg-ivory/90 px-6 py-3 backdrop-blur">
+          <div className="flex items-center gap-3">
+            <div className="relative max-w-[420px] flex-1">
+              <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted"><Icon name="search" size={14} /></span>
+              <input
+                id="fcd-search"
+                className="input pl-8"
+                placeholder="搜索文件名 · 按 / 聚焦"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+            <div className="ml-auto flex items-center gap-2">
+              <div className="hidden items-center gap-1 sm:flex">
+                <button className="btn btn-ghost btn-sm" data-active={viewMode === 'list'} onClick={() => setViewMode('list')} title="列表">
+                  <Icon name="list" size={14} />
+                </button>
+                <button className="btn btn-ghost btn-sm" data-active={viewMode === 'grid'} onClick={() => setViewMode('grid')} title="网格">
+                  <Icon name="grid" size={14} />
+                </button>
+              </div>
+              <button className="btn" onClick={() => setNewFolderOpen(true)}>
+                <Icon name="plus" size={12} />新建目录
+              </button>
+              <button className="btn btn-primary" onClick={() => fileInput.current?.click()}>
+                <Icon name="upload" size={13} />上传
+              </button>
+              <input
+                ref={fileInput}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => { handleFiles(e.target.files); e.target.value = ''; }}
+              />
+              <input
+                ref={folderInput}
+                type="file"
+                multiple
+                webkitdirectory="true"
+                className="hidden"
+                onChange={(e) => { handleFiles(e.target.files); e.target.value = ''; }}
+              />
+            </div>
+          </div>
+        </header>
+
+        <div className="flex-1 px-6 py-5">
+          {(view === 'files' || view === 'starred' || view === 'trash') && (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5 text-[13px]">
+                  <button className="btn btn-ghost btn-sm" onClick={() => { setParent(null); setView('files'); }}>
+                    <Icon name="logo" size={12} />根目录
+                  </button>
+                  {crumbs.map((c) => (
+                    <React.Fragment key={c.id}>
+                      <span className="text-muted"><Icon name="chevron" size={11} /></span>
+                      <button className="btn btn-ghost btn-sm" onClick={() => setParent(c.id)}>{c.name}</button>
+                    </React.Fragment>
+                  ))}
+                  {view === 'starred' ? <span className="chip ml-2" data-active="true">收藏</span> : null}
+                  {view === 'trash' ? <span className="chip ml-2" data-active="true">回收站</span> : null}
+                </div>
+
+                <div className="flex items-center gap-3">
+                  {view !== 'trash' && view !== 'starred' && (
+                    <div className="flex items-center gap-1">
+                      {[['all', '全部'], ['long', '长存区'], ['short', '短存区']].map(([v, l]) => (
+                        <button key={v} className="chip" data-active={zone === v} onClick={() => setZone(v)}>{l}</button>
+                      ))}
+                    </div>
+                  )}
+                  {view !== 'trash' && zone === 'short' && (
+                    <select className="select w-[104px]" value={ttl} onChange={(e) => setTtl(e.target.value)}>
+                      {TTL_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                    </select>
+                  )}
+                  <select
+                    className="select w-[120px]"
+                    value={`${sort}:${dir}`}
+                    onChange={(e) => { const [s, d] = e.target.value.split(':'); setSort(s); setDir(d); }}
+                  >
+                    <option value="created_at:desc">最新优先</option>
+                    <option value="created_at:asc">最旧优先</option>
+                    <option value="name:asc">名称 A→Z</option>
+                    <option value="name:desc">名称 Z→A</option>
+                    <option value="size:desc">容量大→小</option>
+                    <option value="size:asc">容量小→大</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                {view !== 'trash' && TYPE_FILTERS.map(([v, l]) => (
+                  <button key={v} className="chip" data-active={typeFilter === v} onClick={() => setTypeFilter(v)}>{l}</button>
+                ))}
+                <span className="ml-auto mono text-[10.5px] text-muted">{items.length} 项</span>
+              </div>
+
+              <div className="mt-4">
+                <FileList
+                  items={items}
+                  viewMode={viewMode}
+                  selected={selected}
+                  onToggle={toggle}
+                  onOpen={openItem}
+                  onContext={onContext}
+                  zone={zone}
+                  trash={view === 'trash'}
+                  loading={loading}
+                  sort={sort}
+                  dir={dir}
+                  onSort={(k) => { if (sort === k) setDir(dir === 'asc' ? 'desc' : 'asc'); else { setSort(k); setDir('asc'); } }}
+                />
+              </div>
+            </>
+          )}
+
+          {view === 'users' && <UsersPanel me={user} />}
+          {view === 'activity' && <ActivityPanel />}
+          {view === 'shares' && <SharesPanel />}
+          {view === 'settings' && <SettingsPanel me={user} onUserChange={setUser} theme={theme} setTheme={setTheme} />}
+        </div>
+      </main>
+
+      {/* 多选操作条 */}
+      {selected.size > 0 && (
+        <div className="fade-up fixed bottom-5 left-1/2 z-[100] flex -translate-x-1/2 items-center gap-2 border border-hair bg-surface px-4 py-2.5 shadow-s2">
+          <span className="mono text-[11.5px] text-muted">已选 {selected.size} 项</span>
+          <span className="mx-1 h-4 w-px bg-hair" />
+          {view === 'trash' ? (
+            <>
+              <button className="btn btn-sm" onClick={() => doRestore([...selected])}><Icon name="check" size={12} />还原</button>
+              <button className="btn btn-sm btn-danger" onClick={() => doDelete([...selected])}><Icon name="trash" size={12} />彻底删除</button>
+            </>
+          ) : (
+            <>
+              <button className="btn btn-sm" onClick={() => zipDownload([...selected])}><Icon name="download" size={12} />打包下载</button>
+              <button className="btn btn-sm" onClick={() => setMoveTargets({ ids: [...selected] })}><Icon name="move" size={12} />移动</button>
+              <button
+                className="btn btn-sm"
+                onClick={() => api.post('/api/files/batch', { ids: [...selected], op: 'star' }).then(() => { toast.ok('已收藏'); load(); }).catch((e) => toast.err(e.message))}
+              >
+                <Icon name="star" size={12} />收藏
+              </button>
+              <button className="btn btn-sm btn-danger" onClick={() => doDelete([...selected])}><Icon name="trash" size={12} />删除</button>
+            </>
+          )}
+          <button className="btn btn-ghost btn-sm" onClick={clearSel}><Icon name="close" size={12} /></button>
+        </div>
+      )}
+
+      {/* 全屏拖拽层 */}
+      {dragging && (
+        <div className="drop-overlay">
+          <div className="drop-box">
+            松开以上传 · {zone === 'short' ? `短存区 ${ttl}` : '长存区'}
+            <div className="mt-2 text-center text-[11.5px] text-muted">支持整个文件夹拖入，自动保留目录结构</div>
+          </div>
+        </div>
+      )}
+
+      <Preview
+        item={preview}
+        items={items.filter((i) => !i.is_folder)}
+        onClose={() => setPreview(null)}
+        onNavigate={(d) => {
+          const list = items.filter((i) => !i.is_folder);
+          if (!list.length || !preview) return;
+          const idx = list.findIndex((x) => x.id === preview.id);
+          const next = list[(idx + d + list.length) % list.length];
+          if (next) setPreview(next);
+        }}
+        onShare={(it) => setShareItem(it)}
+        onDownload={download}
+      />
+
+      <UploadPanel
+        uploads={showUploads ? uploads : []}
+        onCancel={(u) => u.controller.abort()}
+        onRetry={(u) => runJobs([{ ...u, status: 'queued', progress: 0, controller: new AbortController(), id: u.id }])}
+        onClose={() => setShowUploads(false)}
+      />
+
+      <NewFolderDialog open={newFolderOpen} onClose={() => setNewFolderOpen(false)} onCreate={createFolder} zone={zone} ttl={ttl} />
+      <RenameDialog open={!!renameItem} item={renameItem} onClose={() => setRenameItem(null)} onRename={rename} />
+      <MoveDialog open={!!moveTargets} onClose={() => setMoveTargets(null)} onMove={move} excludeIds={moveTargets?.ids || []} />
+      <ShareDialog open={!!shareItem} item={shareItem} onClose={() => setShareItem(null)} />
+
+      {menu && <Menu anchor={menu.anchor} items={menu.items} onClose={() => setMenu(null)} />}
     </div>
+  );
+}
+
+export default function App() {
+  const path = window.location.pathname;
+  const shareMatch = path.match(/^\/s\/([A-Za-z0-9_-]+)/);
+  if (shareMatch) return <PublicShare token={shareMatch[1]} />;
+  return (
+    <ToastProvider>
+      <ConfirmProvider>
+        <Shell />
+      </ConfirmProvider>
+    </ToastProvider>
   );
 }
