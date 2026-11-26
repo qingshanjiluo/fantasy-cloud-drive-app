@@ -1,8 +1,11 @@
 node_modules/
 dist/
-storage/
-data/
+client/dist/
+_v2_*.txt
+v2a_*.txt
+v2b_*.txt
+_up.txt
+*.png
+__pycache__/
+.pytest_cache/
 .env
-*.log
-client/node_modules/
-server/node_modules/
