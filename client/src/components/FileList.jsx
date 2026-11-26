@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { motion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 const API_BASE = import.meta.env?.VITE_API_BASE || '';
 
 function fmtSize(bytes) {
@@ -128,6 +128,7 @@ export function FileList({ zone, api }) {
               <td colSpan={5} className="px-4 py-2">
                 <input
                   autoFocus
+                  type="text"
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && saveRename({ id: editing })}

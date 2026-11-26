@@ -15,14 +15,23 @@ const api = {
     else localStorage.removeItem('fcd_token');
   },
   async req(method, url, body) {
+    const isForm = body instanceof FormData;
+    const headers = {};
+    if (this.token) headers.Authorization = `Bearer ${this.token}`;
+    // 关键：JSON 必须显式声明 Content-Type，否则 fetch 默认 text/plain，express.json() 不解析 → req.body 空
+    if (body !== undefined && body !== null && !isForm) headers['Content-Type'] = 'application/json';
     const res = await fetch(API_BASE + url, {
       method,
-      headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
-      body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
+      headers,
+      body: isForm ? body : body !== undefined && body !== null ? JSON.stringify(body) : undefined,
     });
     if (res.status === 401) {
-      this.set(null);
-      throw new Error('unauthorized');
+      // 仅当本次请求带了 token 才清空登录态；登录接口自身的 401 是「账号或密码错误」
+      if (this.token) this.set(null);
+      const msg = (await res.json().catch(() => ({}))).error;
+      const err = new Error(msg || '账号或密码错误');
+      err.status = 401;
+      throw err;
     }
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
     return res.json();

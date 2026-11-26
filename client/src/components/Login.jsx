@@ -16,7 +16,7 @@ export function Login({ onOk, api }) {
       api.set(data.token);
       onOk(data.user);
     } catch (ex) {
-      setErr(ex.message === 'unauthorized' ? '未登录或令牌失效' : ex.message);
+      setErr(ex.message || '登录失败');
     } finally {
       setBusy(false);
     }

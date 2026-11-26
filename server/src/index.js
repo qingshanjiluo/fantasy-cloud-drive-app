@@ -43,7 +43,8 @@ if (CORS_ORIGIN) {
     next();
   });
 }
-app.use(express.json());
+// 兼容：部分浏览器/旧前端把 JSON 用 text/plain 发（fetch 未设 Content-Type 的默认行为）
+app.use(express.json({ type: ['application/json', 'text/plain'] }));
 
 // ---------- 鉴权 ----------
 app.post('/api/auth/login', (req, res) => {
