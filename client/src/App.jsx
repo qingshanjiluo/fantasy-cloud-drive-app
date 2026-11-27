@@ -112,6 +112,7 @@ function Shell() {
   const [menu, setMenu] = useState(null);
   const [dragging, setDragging] = useState(false);
   const [announce, setAnnounce] = useState(null);
+  const [announceMode, setAnnounceMode] = useState('bar');
   const [notif, setNotif] = useState(null);
   const [notifs, setNotifs] = useState([]);
   const [myMsgs, setMyMsgs] = useState([]);
@@ -135,9 +136,17 @@ function Shell() {
     api.get('/api/announcements').then((d) => {
       const first = (d.items || [])[0];
       setAnnounce(first || null);
+      setAnnounceMode(d.mode || 'bar');
     }).catch(() => {});
     loadNotifs();
   }, [user, view, loadNotifs]);
+
+  const dismissAnnounce = async (persist) => {
+    if (persist && announce?.id) {
+      await api.post(`/api/announcements/${announce.id}/dismiss`, {}).catch(() => {});
+    }
+    setAnnounce(null);
+  };
 
   const load = useCallback(async () => {
     if (view === 'files' || view === 'starred' || view === 'trash') {
@@ -633,10 +642,22 @@ function Shell() {
       <main className="flex min-w-0 flex-1 flex-col">
         {mobileNav && <div className="fixed inset-0 z-[119] bg-black/30 lg:hidden" onClick={() => setMobileNav(false)} />}
         <header className="sticky top-0 z-20 border-b border-hair bg-ivory/90 px-4 py-3 backdrop-blur sm:px-6">
-          {announce && (
+          {announce && announceMode === 'bar' && (
             <div className="mb-2.5 flex items-center justify-between border px-3 py-2 text-[12px]" style={{ borderColor: 'var(--brass)', background: 'var(--brass-tint)' }}>
-              <span><Icon name="activity" size={12} className="mr-1.5" />{announce.title}{announce.body ? ` · ${announce.body}` : ''}</span>
-              <button className="btn btn-ghost btn-sm !p-0.5" onClick={() => setAnnounce(null)}><Icon name="close" size={11} /></button>
+              <span className="min-w-0"><Icon name="activity" size={12} className="mr-1.5" /><span className="truncate">{announce.title}{announce.body ? ` · ${announce.body}` : ''}</span></span>
+              <button className="btn btn-ghost btn-sm !p-0.5 flex-none" title="关闭（不再显示）" onClick={() => dismissAnnounce(true)}><Icon name="close" size={11} /></button>
+            </div>
+          )}
+          {announce && announceMode === 'modal' && (
+            <div className="fixed inset-0 z-[130] grid place-items-center bg-black/40 p-4">
+              <div className="card w-full max-w-[420px] p-6 text-center">
+                <div className="mx-auto grid h-[40px] w-[40px] place-items-center rounded-full bg-brasstint text-brass"><Icon name="activity" size={20} /></div>
+                <h3 className="serif mt-3 text-[18px]">{announce.title}</h3>
+                {announce.body && <p className="mt-2 text-[13px] text-muted">{announce.body}</p>}
+                <div className="mt-5 flex gap-2">
+                  <button className="btn flex-1" onClick={() => dismissAnnounce(true)}>知道了，不再显示</button>
+                </div>
+              </div>
             </div>
           )}
           <div className="flex items-center gap-2 sm:gap-3">
@@ -662,10 +683,18 @@ function Shell() {
                 <button className="btn btn-ghost btn-sm" data-active={viewMode === 'list'} onClick={() => setViewMode('list')} title="列表"><Icon name="list" size={14} /></button>
                 <button className="btn btn-ghost btn-sm" data-active={viewMode === 'grid'} onClick={() => setViewMode('grid')} title="网格"><Icon name="grid" size={14} /></button>
               </div>
-              <button className="btn" onClick={() => { setNewFolderParent(null); setNewFolderOpen(true); }}><Icon name="plus" size={12} />新建目录</button>
-              <button className="btn btn-primary" onClick={() => fileInput.current?.click()}>
-                <Icon name="upload" size={13} />上传
-              </button>
+              {Number(user?.tier ?? 0) === 0 ? (
+                <span className="mono flex items-center gap-1.5 px-2 py-1 text-[11px] text-muted" title="访客身份组无上传权限">
+                  <Icon name="lock" size={12} />访客组无权限
+                </span>
+              ) : (
+                <>
+                  <button className="btn" onClick={() => { setNewFolderParent(null); setNewFolderOpen(true); }}><Icon name="plus" size={12} />新建目录</button>
+                  <button className="btn btn-primary" onClick={() => fileInput.current?.click()}>
+                    <Icon name="upload" size={13} />上传
+                  </button>
+                </>
+              )}
               <input ref={fileInput} type="file" multiple className="hidden" onChange={(e) => { handleFiles(e.target.files); e.target.value = ''; }} />
               <input
                 ref={folderInput}

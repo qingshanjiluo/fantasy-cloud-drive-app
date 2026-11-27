@@ -100,6 +100,13 @@ export const api = {
     return request('POST', '/api/site/contact', body, { raw: true }).then((r) => r.json());
   },
 
+  // 公告形式
+  announceMode() {
+    return request('GET', '/api/site/announce-mode', null, { raw: true }).then((r) => r.json());
+  },
+  setAnnounceMode(mode) {
+    return request('POST', '/api/site/announce-mode', { mode }, { raw: true }).then((r) => r.json());
+  },
   // 头像上传
   uploadAvatar(file) {
     const fd = new FormData();

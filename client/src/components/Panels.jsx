@@ -160,7 +160,8 @@ export function RoleManagePanel({ me, roles = [] }) {
             <div className="text-[12px]">{r.name}</div>
             <div className="mono text-[11px] text-muted">{r.quota_bytes === 0 ? '不限' : fmtSize(r.quota_bytes)}</div>
             <div className="mono text-[11px] text-muted">{r.max_file_bytes === 0 ? '不限' : fmtSize(r.max_file_bytes)}</div>
-            <div className="mono text-[11px] text-muted">{r.upload_speed === 0 ? '不限' : `${fmtSize(r.upload_speed)}/s`}</div>
+            <div className="mono text-[11px] text-muted">{r.upload_speed < 0 || r.upload_speed === 0 ? '不限' : `${fmtSize(r.upload_speed)}/s`}</div>
+            <div className="mono text-[11px] text-muted">{r.download_speed < 0 || r.download_speed === 0 ? '不限' : `${fmtSize(r.download_speed)}/s`}</div>
             <div className="mono text-[11px] text-muted">{r.image_host === -1 ? '不限' : r.image_host === 0 ? '禁用' : r.image_host}</div>
             <div className="mono text-[11px] text-muted">{r.share_limit === -1 ? '不限' : r.share_limit === 0 ? '禁用' : r.share_limit}</div>
             <div className="mono text-[11px] text-muted">{r.short_zone ? `${r.short_max_ttl}天` : '禁用'}</div>

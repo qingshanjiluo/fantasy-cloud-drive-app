@@ -98,3 +98,24 @@
 ## 验收（v5）
 - browser_e2e_v5.py：消息按钮/资料字段/发站长消息/站长收件箱/分享 owner 信息头/提取码内嵌自动填 ≈ 6 断言
 - API 冒烟：保存次数失效（第 2 次 410）/ 头像上传 / 资料 bio 全通
+
+## L. v6（移动端 + 黑屏根因修复）
+状态：全绿（浏览器 E2E 14/14），已部署 gu，main=e4b553e。
+- 侧栏改响应式抽屉：移动端顶栏汉堡开合/背景点关/切视图自动收起；主内容 `px-4 sm:px-6`。
+- **黑屏根因修复**：`useEffect(load)` 中 `load` 是箭头体 `() => api.get(...).then(...)` 返回 **Promise**（truthy 非函数）被 React 存为 cleanup，切出该 view 时 React 调 `Promise()` → `TypeError not a function` → 整树崩。SharesPanel/RoleManagePanel 改 block 体。
+- App.jsx 漏 import `fmtTime`（消息中心渲染抛 ReferenceError → 黑屏）已补。
+- 加 `ViewBoundary` 错误边界兜底：任何 view 崩溃不再拖垮整站（显示"此模块加载异常+重新加载"）。
+
+## M. v7（身份组防刷号重构 + 公告双形式可关闭）
+状态：全绿（API E2E 10/10 + 浏览器 4/4），已部署 gu。
+- **lv0 访客全 0**（防刷号）：max_file/upload/download/image/share 全 0，`userQuota` 特判 tier 0 → 0 存储；上传端点（普通+分片）lv0 直接 403"访客身份组不可上传"；前端 lv0 隐藏上传按钮显示"访客组无权限"。新注册 `register_tier` 默认改 0。
+- **配额按 lv 递增**：lv1=125M / lv2=526M / lv3=1G / lv4=5G / lv5=10G / lv6=20G / lv7=50G / lv8=100G / lv9=200G / lv10=不限。
+- **限速**：lv1=100KB/s, lv2=1M, lv3=2M, lv4=5M（-1=不限，lv5+ 高/不限）。
+- **图床**：lv1=10/20/50/100/300/500（lv1..lv5），lv6+ 递增→不限。
+- **分享额度**：5/10/20/40/80/150/300→不限。
+- db.js TIERS 重构（quota_mb + up/dl KB/s，-1 sentinel）+ 新库 INSERT + 老库 UPDATE 迁移（覆盖旧值）；RoleManagePanel 限速 -1/0 显示"不限"。
+- **公告双形式**：`announcement_mode`（bar 顶栏条 / modal 弹窗），站长工具可切；用户点"不再显示"→ `announcement_dismissed`（user_id,announce_id）持久化，GET /api/announcements 带 token 时过滤已关闭。
+
+## 验收（v7）
+- API E2E：lv0全0 / lv1=125M / lv2=526M / 限速100KB→5M / 图床10..300 / admin建lv0 / lv0上传403 / 公告bar-modal切换 / 关闭持久隐藏 = 10 断言
+- 浏览器 E2E：lv0 UI 无上传按钮 + 访客组无权限提示 / 公告弹窗形式 / 点不再显示后消失 = 4 断言

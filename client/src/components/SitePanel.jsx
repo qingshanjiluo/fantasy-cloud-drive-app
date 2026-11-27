@@ -14,10 +14,12 @@ export function SitePanel() {
     api.get('/api/site').then(setData).catch((e) => toast.err(e.message));
     api.get('/api/roles').then((d) => setRoles(d.items || [])).catch(() => {});
     api.get('/api/site/messages').then((d) => setInbox(d.items || [])).catch(() => {});
+    api.announceMode().then((d) => setAnnMode(d.mode || 'bar')).catch(() => {});
   };
   useEffect(load, []);
 
   const [inbox, setInbox] = useState([]);
+  const [annMode, setAnnMode] = useState('bar');
   const replyMsg = async (m) => {
     const r = window.prompt(`回复 ${m.display_name || m.email}：`, '');
     if (r === null) return;
@@ -222,6 +224,12 @@ export function SitePanel() {
         <div className="flex items-center justify-between">
           <h3 className="eyebrow">公告（顶栏横幅 + 通知推送）</h3>
           <button className="btn btn-sm" onClick={announce}><Icon name="plus" size={11} />发布公告</button>
+        </div>
+        <div className="mt-3 flex items-center gap-2 text-[12px]">
+          <span className="text-muted">公告形式</span>
+          <button className="chip" data-active={annMode === 'bar'} onClick={() => { api.setAnnounceMode('bar').then(() => setAnnMode('bar')).catch((e) => toast.err(e.message)); }}>顶栏横幅</button>
+          <button className="chip" data-active={annMode === 'modal'} onClick={() => { api.setAnnounceMode('modal').then(() => setAnnMode('modal')).catch((e) => toast.err(e.message)); }}>弹窗</button>
+          <span className="ml-auto text-[10.5px] text-muted">用户点「不再显示」后该公告对其持久隐藏</span>
         </div>
         <div className="mt-3">
           {data.announcements.length === 0 && <p className="text-[11.5px] text-muted">暂无公告</p>}

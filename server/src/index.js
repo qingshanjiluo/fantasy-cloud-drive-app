@@ -7,7 +7,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import db from './db.js';
 import { buildZip } from './zip.js';
-import { signToken, requireAuth, requireAdmin } from './middleware/auth.js';
+import { signToken, requireAuth, requireAdmin, getJwtSecret } from './middleware/auth.js';
+import jwt from 'jsonwebtoken';
 import { startCleanup, lazilyPurgeUser } from './cleanup.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -104,7 +105,9 @@ function userQuota(user) {
   const fromRole = role ? role.quota_bytes : 0;
   if (explicit) return Number(explicit);
   if (fromRole > 0) return fromRole;
-  // 全 0 = 不限
+  // lv0 访客：防刷号，0 存储（不可上传）
+  if (role && Number(role.tier) === 0 && fromRole === 0) return 0;
+  // 其余全 0 = 不限
   return Number.MAX_SAFE_INTEGER;
 }
 function usedBytes(userId) {
@@ -248,7 +251,7 @@ app.post('/api/auth/register', wrap((req, res) => {
   if (db.prepare('SELECT id FROM users WHERE lower(email)=?').get(mail)) return res.status(409).json({ error: '该邮箱已注册' });
   const review = setting('register_review', '0') === '1';
   const status = review ? 'pending' : 'active';
-  const tier = Number(setting('register_tier', '1'));
+  const tier = Number(setting('register_tier', '0'));
   const r = db.prepare('INSERT INTO users (email, password_hash, display_name, tier, status) VALUES (?,?,?,?,?)').run(
     mail, bcrypt.hashSync(String(password), 10), display_name ? String(display_name).slice(0, 40) : null, tier, status
   );
@@ -319,12 +322,29 @@ app.post('/api/notifications/read', auth, wrap((req, res) => {
   res.json({ ok: true });
 }));
 
-app.get('/api/announcements', (req, res) => {
+app.get('/api/announcements', wrap((req, res) => {
   const rows = db.prepare(
     "SELECT id, title, body, active_until FROM announcements WHERE (active_until IS NULL OR active_until > datetime('now')) ORDER BY id DESC LIMIT 10"
   ).all();
-  res.json({ items: rows });
-});
+  // 若带 token，排除该用户已关闭的公告
+  let items = rows;
+  const authH = req.headers.authorization || '';
+  const tk = authH.startsWith('Bearer ') ? authH.slice(7) : null;
+  if (tk) {
+    let sub = null;
+    try { sub = jwt.verify(tk, getJwtSecret()).sub; } catch { /* 匿名不过滤 */ }
+    if (sub) {
+      const dismissed = db.prepare('SELECT announce_id FROM announcement_dismissed WHERE user_id=?').all(sub).map((d) => d.announce_id);
+      if (dismissed.length) items = items.filter((a) => !dismissed.includes(a.id));
+    }
+  }
+  res.json({ items, mode: setting('announcement_mode', 'bar') });
+}));
+app.post('/api/announcements/:id/dismiss', auth, wrap((req, res) => {
+  const id = Number(req.params.id);
+  db.prepare('INSERT OR IGNORE INTO announcement_dismissed (user_id, announce_id) VALUES (?,?)').run(req.user.sub, id);
+  res.json({ ok: true });
+}));
 
 // ---------- 统计 ----------
 app.get('/api/stats', auth, wrap((req, res) => {
@@ -540,9 +560,13 @@ app.post('/api/files', auth, upload.array('files', 50), wrap((req, res) => {
 
   const me = db.prepare('SELECT * FROM users WHERE id=?').get(uid);
   const role = roleOf(me);
+  // lv0 访客：防刷号，禁止上传（分片）
+  if (Number(role?.tier ?? me.tier) === 0) return res.status(403).json({ error: '访客身份组不可上传，请联系站长提升身份组' });
   const quota = userQuota(me);
   const used = usedBytes(uid);
   const incoming = files.reduce((s, f) => s + f.size, 0);
+  // lv0 访客：防刷号，禁止上传
+  if (Number(role?.tier ?? me.tier) === 0) return res.status(403).json({ error: '访客身份组不可上传，请联系站长提升身份组' });
   if (used + incoming > quota) {
     return res.status(413).json({ error: `存储空间不足（剩余 ${fmtBytes(Math.max(0, quota - used))}）` });
   }
@@ -1088,6 +1112,16 @@ app.get('/api/public/:token/download', wrap((req, res) => {
 app.get('/api/activity', auth, wrap((req, res) => {
   const rows = db.prepare('SELECT id, action, target, meta, created_at FROM activity WHERE user_id=? ORDER BY id DESC LIMIT 50').all(req.user.sub);
   res.json({ items: rows });
+}));
+
+// ---------- 公告形式（顶栏条 / 弹窗，可切换） ----------
+app.get('/api/site/announce-mode', admin, wrap((req, res) => {
+  res.json({ mode: setting('announcement_mode', 'bar') });
+}));
+app.post('/api/site/announce-mode', admin, wrap((req, res) => {
+  const mode = (req.body || {}).mode === 'modal' ? 'modal' : 'bar';
+  setSetting('announcement_mode', mode);
+  res.json({ ok: true, mode });
 }));
 
 // ---------- 用户管理（管理员） ----------
