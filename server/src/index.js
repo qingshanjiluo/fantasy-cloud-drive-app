@@ -1178,6 +1178,12 @@ app.get('/api/site', admin, wrap((req, res) => {
       background: setting('background', ''),
       announcement_text: setting('announcement_text', ''),
       modal_notice: setting('modal_notice', ''),
+      // v8：品牌/背景多尺寸
+      favicon: setting('favicon', ''),
+      logo_lg: setting('logo_lg', ''),
+      bg_global: setting('bg_global', ''),
+      bg_files: setting('bg_files', ''),
+      bg_login: setting('bg_login', ''),
     },
     pending: db.prepare("SELECT id, email, display_name, tier, created_at FROM users WHERE status='pending' ORDER BY id").all(),
     invites: db.prepare('SELECT * FROM invites ORDER BY created_at DESC LIMIT 50').all(),
@@ -1267,6 +1273,19 @@ app.post('/api/site/branding', admin, brandUpload.single('file'), wrap((req, res
 }));
 app.get('/branding/:file', (req, res) => {
   res.sendFile(path.join(STORAGE_DIR, 'branding', path.basename(req.params.file)));
+});
+// 公开：品牌资源（favicon/大图标/背景）——登录页与全站注入
+app.get('/api/branding', (req, res) => {
+  res.json({
+    logo: setting('logo', ''),
+    logo_lg: setting('logo_lg', ''),
+    favicon: setting('favicon', ''),
+    bg_global: setting('bg_global', ''),
+    bg_files: setting('bg_files', ''),
+    bg_login: setting('bg_login', ''),
+    login_image: setting('login_image', ''),
+    background: setting('background', ''),
+  });
 });
 
 // 用户列表带身份组

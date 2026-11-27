@@ -148,6 +148,12 @@ function Shell() {
     setAnnounce(null);
   };
 
+  const changeView = (nv) => {
+    if (view === 'site' && window.__fcdSiteDirty && !window.confirm('有未保存的外观/品牌修改，先保存或放弃再离开？\n确定=放弃并离开，取消=留下')) return;
+    if (view === 'site') window.__fcdSiteDirty = false;
+    setView(nv);
+  };
+
   const load = useCallback(async () => {
     if (view === 'files' || view === 'starred' || view === 'trash') {
       setLoading(true);
@@ -539,7 +545,7 @@ function Shell() {
               className="nav-item"
               data-active={view === n.id}
               onClick={() => {
-                setView(n.id);
+                changeView(n.id);
                 setParent(null);
                 setTypeFilter('all');
                 setQuery('');
@@ -576,7 +582,7 @@ function Shell() {
               key={n.id}
               className="nav-item"
               data-active={view === n.id}
-              onClick={() => { setView(n.id); setMobileNav(false); }}
+              onClick={() => { changeView(n.id); setMobileNav(false); }}
               disabled={!user.is_admin}
               style={{ opacity: !user.is_admin ? 0.4 : 1 }}
             >
@@ -593,7 +599,7 @@ function Shell() {
               key={n.id}
               className="nav-item"
               data-active={view === n.id}
-              onClick={() => { setView(n.id); setMobileNav(false); }}
+              onClick={() => { changeView(n.id); setMobileNav(false); }}
             >
               <span className="nav-dot" />
               <Icon name={n.icon} size={14} />
@@ -750,6 +756,7 @@ function Shell() {
           )}
 
           {(view === 'files' || view === 'starred' || view === 'trash') && (
+            <div style={{ backgroundImage: 'var(--fcd-bg-files)' }}>
             <>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-1.5 text-[13px]">
@@ -838,6 +845,7 @@ function Shell() {
                 )}
               </div>
             </>
+            </div>
           )}
 
           {view === 'users' && <UsersPanel me={user} roles={roles} />}
@@ -944,15 +952,35 @@ function Shell() {
   );
 }
 
+/* 品牌注入：favicon（标签页小图标）+ 全局/登录背景图 */
+function BrandApplier() {
+  useEffect(() => {
+    api.branding().then((b) => {
+      if (b.favicon) {
+        const link = document.getElementById('fcd-favicon');
+        if (link) link.href = b.favicon;
+      }
+      if (b.bg_global) document.body.style.backgroundImage = `url(${b.bg_global})`;
+      document.documentElement.style.setProperty('--fcd-bg-global', b.bg_global || 'none');
+      document.documentElement.style.setProperty('--fcd-bg-login', b.bg_login || 'none');
+      document.documentElement.style.setProperty('--fcd-bg-files', b.bg_files || 'none');
+    }).catch(() => {});
+  }, []);
+  return null;
+}
+
 export default function App() {
   const path = window.location.pathname;
   const shareMatch = path.match(/^\/s\/([A-Za-z0-9_-]+)/);
-  if (shareMatch) return <PublicShare token={shareMatch[1]} />;
+  if (shareMatch) return (<><BrandApplier /><PublicShare token={shareMatch[1]} /></>);
   return (
-    <ToastProvider>
-      <ConfirmProvider>
-        <Shell />
-      </ConfirmProvider>
-    </ToastProvider>
+    <>
+      <BrandApplier />
+      <ToastProvider>
+        <ConfirmProvider>
+          <Shell />
+        </ConfirmProvider>
+      </ToastProvider>
+    </>
   );
 }

@@ -100,6 +100,10 @@ export const api = {
     return request('POST', '/api/site/contact', body, { raw: true }).then((r) => r.json());
   },
 
+  // 公开品牌资源（favicon/大图标/背景）
+  branding() {
+    return request('GET', '/api/branding', null, { raw: true }).then((r) => r.json());
+  },
   // 公告形式
   announceMode() {
     return request('GET', '/api/site/announce-mode', null, { raw: true }).then((r) => r.json());

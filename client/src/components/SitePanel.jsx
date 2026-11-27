@@ -20,6 +20,55 @@ export function SitePanel() {
 
   const [inbox, setInbox] = useState([]);
   const [annMode, setAnnMode] = useState('bar');
+  // 外观/品牌草稿态（不实时保存）
+  const [draft, setDraft] = useState(null);
+  const [dirty, setDirty] = useState(false);
+  useEffect(() => { if (data?.settings) setDraft(data.settings); }, [data]);
+  useEffect(() => { window.__fcdSiteDirty = dirty; }, [dirty]);
+  useEffect(() => {
+    if (!dirty) return;
+    const h = (e) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', h);
+    return () => window.removeEventListener('beforeunload', h);
+  }, [dirty]);
+
+  const dd = (k) => ({ ...draft, [k]: draft[k] });
+  const setK = (k, v) => { setDraft((d) => ({ ...d, [k]: v })); setDirty(true); };
+
+  const commitAppearance = async () => {
+    setBusy(true);
+    try {
+      await api.post('/api/site/settings', draft);
+      toast.ok('外观与品牌已保存，全站即时生效');
+      setDirty(false);
+      load();
+    } catch (e) { toast.err(e.message); }
+    setBusy(false);
+  };
+  const resetDraft = () => { setDraft(data.settings); setDirty(false); };
+
+  const uploadBrand = async (key) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.onchange = async () => {
+      const fd = new FormData();
+      fd.append('file', input.files[0]);
+      fd.append('key', key);
+      const r = await api.post('/api/site/branding', fd).catch((e) => { toast.err(e.message); return null; });
+      if (r) {
+        setDraft((d) => ({ ...d, [key]: r.url }));
+        setDirty(true);
+        toast.ok(`${key === 'favicon' ? '图标' : '素材'}已上传，点「保存」全站生效`);
+      }
+    };
+    input.click();
+  };
+  // logo 多尺寸一键替换：把主 logo 同时应用到 大图标 + favicon
+  const applyLogoAll = (url) => {
+    setDraft((d) => ({ ...d, logo: url, logo_lg: url, favicon: url }));
+    setDirty(true);
+  };
   const replyMsg = async (m) => {
     const r = window.prompt(`回复 ${m.display_name || m.email}：`, '');
     if (r === null) return;
@@ -78,21 +127,9 @@ export function SitePanel() {
     load();
   };
 
-  const uploadBrand = async (key) => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = 'image/*';
-    input.onchange = async () => {
-      const fd = new FormData();
-      fd.append('file', input.files[0]);
-      fd.append('key', key);
-      const r = await api.post('/api/site/branding', fd).catch((e) => { toast.err(e.message); return null; });
-      if (r) { toast.ok('素材已上传'); load(); }
-    };
-    input.click();
-  };
+  const uploadBrandOld = null; // 旧版已被 draft 版 uploadBrand 取代
 
-  if (!data) return <div className="py-20 text-center text-[12px] text-muted">载入中 ···</div>;
+  if (!data || !draft) return <div className="py-20 text-center text-[12px] text-muted">载入中 ···</div>;
 
   const S = ({ label, k, type = 'checkbox', value, onChange, opts }) => (
     <label className="flex items-center justify-between gap-3 py-1.5">
@@ -116,10 +153,9 @@ export function SitePanel() {
       <section className="card p-5">
         <h3 className="eyebrow">注册通道</h3>
         <div className="mt-3 grid grid-cols-2 gap-x-8">
-          <S label="开启注册" k="register_open" value={s.register_open} onChange={saveSettings} />
-          <S label="需邀请码" k="register_invite" value={s.register_invite} onChange={saveSettings} />
-          <S label="新注册需审核" k="register_review" value={s.register_review} onChange={saveSettings} />
-          <S label="默认身份组" k="register_tier" type="text" value={s.register_tier} onChange={saveSettings} />
+          <S label="开启注册" k="register_open" value={draft.register_open} onChange={(p) => setK('register_open', p.register_open)} />
+          <S label="需邀请码" k="register_invite" value={draft.register_invite} onChange={(p) => setK('register_invite', p.register_invite)} />
+          <S label="新注册需审核" k="register_review" value={draft.register_review} onChange={(p) => setK('register_review', p.register_review)} />
         </div>
 
         <h3 className="eyebrow mt-5">待审核 <span className="mono text-muted">({data.pending.length})</span></h3>
@@ -201,21 +237,102 @@ export function SitePanel() {
         </div>
       </section>
 
-      {/* 外观 */}
+      {/* 外观与品牌（草稿保存 + 下拉 + 背景/Logo 多尺寸） */}
       <section className="card p-5">
-        <h3 className="eyebrow">外观与品牌</h3>
-        <div className="mt-3 grid grid-cols-2 gap-x-8 gap-y-1">
-          <S label="登录布局（split 左半图 / center 居中）" k="login_layout" type="text" value={s.login_layout} onChange={saveSettings} />
-          <S label="圆角 px" k="radius" type="text" value={s.radius} onChange={saveSettings} />
-          <S label="默认主题" k="theme_default" type="text" value={s.theme_default} onChange={saveSettings} />
-          <S label="公告栏文字" k="announcement_text" type="text" value={s.announcement_text} onChange={saveSettings} />
-          <S label="登录弹窗文案" k="modal_notice" type="text" value={s.modal_notice} onChange={saveSettings} />
+        <div className="flex items-center justify-between">
+          <h3 className="eyebrow">外观与品牌</h3>
+          {dirty
+            ? <span className="mono text-[10.5px]" style={{ color: 'var(--brass)' }}>有未保存修改</span>
+            : <span className="mono text-[10.5px] text-muted">已同步</span>}
         </div>
-        <div className="mt-4 flex gap-2">
-          <button className="btn btn-sm" onClick={() => uploadBrand('logo')}>上传 Logo</button>
-          <button className="btn btn-sm" onClick={() => uploadBrand('login_image')}>上传登录图（split 左侧）</button>
-          <button className="btn btn-sm" onClick={() => uploadBrand('background')}>上传背景图</button>
-          {s.logo && <span className="mono text-[10px] text-muted self-center">{s.logo}</span>}
+
+        {/* 主题/布局/圆角 下拉 */}
+        <div className="mt-3 grid grid-cols-2 gap-3">
+          <label><span className="text-[11px] text-muted">登录布局</span>
+            <select className="select mt-1" value={draft.login_layout} onChange={(e) => setK('login_layout', e.target.value)}>
+              <option value="split">左半图（split）</option>
+              <option value="center">居中（center）</option>
+            </select>
+          </label>
+          <label><span className="text-[11px] text-muted">默认主题</span>
+            <select className="select mt-1" value={draft.theme_default} onChange={(e) => setK('theme_default', e.target.value)}>
+              <option value="light">象牙白（light）</option>
+              <option value="dark">墨夜（dark）</option>
+            </select>
+          </label>
+          <label><span className="text-[11px] text-muted">圆角</span>
+            <select className="select mt-1" value={draft.radius} onChange={(e) => setK('radius', e.target.value)}>
+              <option value="0">直角（0px）</option>
+              <option value="2">小圆角（2px）</option>
+              <option value="6">圆角（6px）</option>
+              <option value="12">大圆角（12px）</option>
+              <option value="20">胶囊（20px）</option>
+            </select>
+          </label>
+          <label><span className="text-[11px] text-muted">默认身份组</span>
+            <select className="select mt-1" value={String(draft.register_tier)} onChange={(e) => setK('register_tier', e.target.value)}>
+              <option value="0">lv0 访客（防刷号）</option>
+              <option value="1">lv1 新人</option>
+              <option value="2">lv2 成员</option>
+              <option value="3">lv3 进阶</option>
+              <option value="4">lv4 资深</option>
+            </select>
+          </label>
+          <label className="col-span-2"><span className="text-[11px] text-muted">公告栏文字（可空）</span>
+            <input className="input mt-1" value={draft.announcement_text || ''} onChange={(e) => setK('announcement_text', e.target.value)} placeholder="顶栏/登录页滚动公告" /></label>
+          <label className="col-span-2"><span className="text-[11px] text-muted">登录弹窗文案（可空）</span>
+            <input className="input mt-1" value={draft.modal_notice || ''} onChange={(e) => setK('modal_notice', e.target.value)} /></label>
+        </div>
+
+        {/* Logo 多尺寸 + 一键替换 */}
+        <div className="mt-4 border-t border-hair pt-3">
+          <div className="eyebrow mb-2">Logo（标签页小图标 / 侧栏 / 大图标，可一键同步）</div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button className="btn btn-sm" onClick={() => uploadBrand('logo')}>主 Logo</button>
+            <button className="btn btn-sm" onClick={() => uploadBrand('favicon')} title="浏览器标签页小图标">小图标（favicon）</button>
+            <button className="btn btn-sm" onClick={() => uploadBrand('logo_lg')} title="登录页/侧栏大图标">大图标</button>
+            <button className="btn btn-ghost btn-sm" disabled={!draft.logo} onClick={() => applyLogoAll(draft.logo)} title="把主 Logo 同步到 小图标+大图标">一键替换全部</button>
+            {draft.logo && <img src={draft.logo} alt="" className="h-6 w-6 border border-hair object-contain" />}
+          </div>
+        </div>
+
+        {/* 背景图（全局 + 各功能页） */}
+        <div className="mt-4 border-t border-hair pt-3">
+          <div className="eyebrow mb-2">背景图</div>
+          <div className="grid grid-cols-2 gap-3">
+            <label><span className="text-[11px] text-muted">全局背景</span>
+              <div className="mt-1 flex items-center gap-2">
+                <button className="btn btn-sm" onClick={() => uploadBrand('bg_global')}>上传</button>
+                {draft.bg_global && <img src={draft.bg_global} alt="" className="h-8 w-12 border border-hair object-cover" />}
+                {draft.bg_global && <button className="btn btn-ghost btn-sm" onClick={() => setK('bg_global', '')}>清除</button>}
+              </div>
+            </label>
+            <label><span className="text-[11px] text-muted">登录页背景</span>
+              <div className="mt-1 flex items-center gap-2">
+                <button className="btn btn-sm" onClick={() => uploadBrand('bg_login')}>上传</button>
+                {draft.bg_login && <img src={draft.bg_login} alt="" className="h-8 w-12 border border-hair object-cover" />}
+                {draft.bg_login && <button className="btn btn-ghost btn-sm" onClick={() => setK('bg_login', '')}>清除</button>}
+              </div>
+            </label>
+            <label className="col-span-2"><span className="text-[11px] text-muted">文件列表页背景（可空）</span>
+              <div className="mt-1 flex items-center gap-2">
+                <button className="btn btn-sm" onClick={() => uploadBrand('bg_files')}>上传</button>
+                {draft.bg_files && <img src={draft.bg_files} alt="" className="h-8 w-12 border border-hair object-cover" />}
+                {draft.bg_files && <button className="btn btn-ghost btn-sm" onClick={() => setK('bg_files', '')}>清除</button>}
+              </div>
+            </label>
+          </div>
+          <div className="mt-3 flex items-center gap-2">
+            <button className="btn btn-sm" onClick={() => uploadBrand('login_image')}>登录左侧图（split）</button>
+            <button className="btn btn-sm" onClick={() => uploadBrand('background')}>旧版背景图</button>
+          </div>
+        </div>
+
+        {/* 保存/放弃 */}
+        <div className="mt-4 flex items-center gap-2 border-t border-hair pt-3">
+          <button className="btn btn-primary" disabled={!dirty || busy} onClick={commitAppearance}>{busy ? '保存中 ···' : '保存外观与品牌'}</button>
+          <button className="btn" disabled={!dirty} onClick={resetDraft}>放弃修改</button>
+          <span className="text-[10.5px] text-muted">保存后全站即时生效（favicon/背景/logo 刷新可见）</span>
         </div>
       </section>
 
