@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>幻想云盘 · Fantasy Cloud Drive</title>
+<style>
+  :root{
+    --ivory:#f6f1e7; --surface:#fffdf8; --surface2:#f3ecdd; --hair:#e6dcc8;
+    --ink:#241f18; --muted:#8a7f6b; --brass:#b08d57; --brasstint:#f0e7d3;
+    --serif:'Noto Serif SC','Songti SC',serif; --sans:'PingFang SC','Microsoft YaHei',sans-serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--ivory);color:var(--ink);font-family:var(--sans);line-height:1.7;-webkit-font-smoothing:antialiased}
+  .serif{font-family:var(--serif)}
+  .eyebrow{font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:var(--brass);font-weight:600}
+  .wrap{max-width:1040px;margin:0 auto;padding:0 24px}
+  section{padding:70px 0}
+  .hero{padding:96px 0 64px;text-align:center;background:radial-gradient(1200px 500px at 50% -10%,var(--brasstint),transparent)}
+  .hero .logo{width:54px;height:54px;margin:0 auto 20px;border:1.5px solid var(--brass);border-radius:14px;display:grid;place-items:center}
+  .hero h1{font-size:44px;letter-spacing:.04em}
+  .hero p.sub{margin:18px auto 0;max-width:620px;color:var(--muted);font-size:16px}
+  .hero .url{display:inline-block;margin-top:22px;padding:10px 22px;border:1px solid var(--hair);border-radius:999px;background:var(--surface);font-family:monospace;font-size:14px}
+  .hero .badge{margin-top:16px;font-size:12px;color:var(--muted)}
+  .grid{display:grid;gap:18px}
+  .g2{grid-template-columns:1fr 1fr}
+  .g3{grid-template-columns:1fr 1fr 1fr}
+  @media(max-width:760px){.g2,.g3{grid-template-columns:1fr}.hero h1{font-size:32px}}
+  .card{background:var(--surface);border:1px solid var(--hair);border-radius:16px;padding:24px;box-shadow:0 1px 0 rgba(0,0,0,.02)}
+  .card h3{font-size:18px;margin-bottom:6px}
+  .card p{color:var(--muted);font-size:14px}
+  .feat{display:flex;gap:14px;align-items:flex-start}
+  .feat .ic{width:38px;height:38px;flex:none;border-radius:10px;background:var(--brasstint);color:var(--brass);display:grid;place-items:center;font-size:18px}
+  .feat h3{margin-top:2px}
+  h2.sec{font-size:30px;margin-bottom:8px}
+  .sec-sub{color:var(--muted);margin-bottom:30px;font-size:15px}
+  .shot{border:1px solid var(--hair);border-radius:14px;overflow:hidden;background:var(--surface)}
+  .shot img{display:block;width:100%}
+  .shot .cap{padding:12px 16px;font-size:13px;color:var(--muted);border-top:1px solid var(--hair);display:flex;justify-content:space-between}
+  .shot .cap b{color:var(--ink);font-weight:600}
+  .shot-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  @media(max-width:760px){.shot-grid{grid-template-columns:1fr}}
+  .tiers{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+  @media(max-width:760px){.tiers{grid-template-columns:repeat(2,1fr)}}
+  .tier{border:1px solid var(--hair);border-radius:12px;padding:14px;text-align:center;background:var(--surface)}
+  .tier .lv{font-family:monospace;font-size:12px;color:var(--brass)}
+  .tier .nm{font-size:15px;font-weight:600;margin:4px 0}
+  .tier .q{font-family:monospace;font-size:11px;color:var(--muted)}
+  .invite{background:linear-gradient(135deg,var(--brasstint),var(--surface));border:1px solid var(--brass);border-radius:18px;padding:34px;text-align:center}
+  .invite code{display:inline-block;font-family:monospace;font-size:30px;letter-spacing:.08em;background:var(--ink);color:#f6f1e7;padding:12px 28px;border-radius:10px;margin:14px 0}
+  .invite .copy{margin-top:8px;display:inline-block;padding:9px 22px;border:1px solid var(--brass);border-radius:999px;color:var(--brass);cursor:pointer;font-size:14px;background:var(--surface)}
+  .invite .copy:active{background:var(--brass);color:#fff}
+  .steps{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:26px;text-align:center}
+  @media(max-width:760px){.steps{grid-template-columns:1fr 1fr}}
+  .step{font-size:13px;color:var(--muted)}
+  .step b{display:block;font-family:monospace;color:var(--brass);font-size:20px}
+  footer{padding:40px 0 60px;text-align:center;color:var(--muted);font-size:13px;border-top:1px solid var(--hair);margin-top:40px}
+  .kv{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-top:24px}
+  .kv span{font-size:12px;border:1px solid var(--hair);border-radius:999px;padding:6px 14px;background:var(--surface)}
+  .divider{height:1px;background:var(--hair);margin:0}
+  h2.c2{ text-align:center }
+  .center{text-align:center}
+</style>
+</head>
+<body>
+
+<div class="hero">
+  <div class="wrap">
+    <div class="logo"><span style="font-size:24px;color:var(--brass)">◈</span></div>
+    <div class="eyebrow">Fantasy Cloud Drive</div>
+    <h1 class="serif">幻想云盘</h1>
+    <p class="sub">你的文件，安静地存放。长存与短存两区并行，分片断点续传，图床直链，身份组分级权限，站长工具一应俱全——一支由 AI 独立构建的全栈网盘。</p>
+    <div class="url">https://zzhx.cc.cd</div>
+    <div class="badge">React + Express + SQLite · 11 档身份组 · 已上线</div>
+  </div>
+</div>
+<div class="divider"></div>
+
+<!-- 信息介绍 -->
+<section class="wrap">
+  <h2 class="sec serif">它是什么</h2>
+  <div class="sec-sub">幻想云盘是一套私有云盘系统：上传、管理、分享、图床、身份组分级权限、站长运营工具，移动端完整适配。</div>
+  <div class="grid g3">
+    <div class="card"><h3 class="serif">双区存储</h3><p>长存区 + 短存区并行。短存区按 TTL 自动清理，适合临时交换；长存区配额按身份组分级。</p></div>
+    <div class="card"><h3 class="serif">分片断点续传</h3><p>大文件自动 10MB 分片上传，断点续传、并发队列、实时速度与进度，失败不重头。</p></div>
+    <div class="card"><h3 class="serif">图床直链</h3><p>图片上传后生成 /i/ 直链，可粘贴到任意位置，数量按身份组配额。</p></div>
+    <div class="card"><h3 class="serif">身份组分级</h3><p>lv0–lv10 共 11 档，配额 / 限速 / 图床 / 分享额度逐档递增，站长可增改。</p></div>
+    <div class="card"><h3 class="serif">链接分享</h3><p>文件与整目录树分享，提取码内嵌自动填入，时间 / 保存次数 / 校验次数三方式失效。</p></div>
+    <div class="card"><h3 class="serif">站长工具</h3><p>邀请码（可设权限）/ 兑换码 / 用户审核 / 公告 / 外观品牌 / 背景图 / 联系信息。</p></div>
+  </div>
+  <div class="kv">
+    <span>前端 React 18</span><span>后端 Express</span><span>数据库 SQLite</span><span>Nginx + Cloudflare</span><span>HTTPS 全站</span><span>移动端抽屉导航</span>
+  </div>
+</section>
+
+<!-- 登录页截图 -->
+<section class="wrap center">
+  <div class="shot" style="max-width:760px;margin:0 auto"><img src="{{IMG_LOGIN}}" alt="登录页"/><div class="cap"><b>登录 / 注册</b><span>双栏品牌布局 · 邀请码 / 注册</span></div></div>
+</section>
+
+<!-- 功能截图（两列） -->
+<section class="wrap">
+  <h2 class="sec serif center">功能与页面</h2>
+  <div class="sec-sub center">各页面实拍，从上到下流览。</div>
+  <div class="shot-grid">
+    <div class="shot"><img src="{{IMG_FILES}}" alt="文件列表"/><div class="cap"><b>文件管理</b><span>列表/网格 · 搜索 · 收藏 · 回收站</span></div></div>
+    <div class="shot"><img src="{{IMG_DOWNLOADS}}" alt="下载中心"/><div class="cap"><b>下载中心</b><span>下载任务 · 并发队列 · 速度</span></div></div>
+    <div class="shot"><img src="{{IMG_SHARES}}" alt="分享"/><div class="cap"><b>分享管理</b><span>创建/撤销 · 提取码 · 三方式失效</span></div></div>
+    <div class="shot"><img src="{{IMG_ROLES}}" alt="身份组"/><div class="cap"><b>身份组管理</b><span>lv0–10 增改配额/限速/图床</span></div></div>
+    <div class="shot"><img src="{{IMG_SITE}}" alt="站长工具"/><div class="cap"><b>站长工具</b><span>邀请码权限 · 外观 · 背景 · 公告</span></div></div>
+    <div class="shot"><img src="{{IMG_SETTINGS}}" alt="设置"/><div class="cap"><b>设置 / 资料</b><span>头像 · 个性签名 · 身份组 · 主题</span></div></div>
+  </div>
+  <div class="shot-grid" style="margin-top:18px">
+    <div class="shot"><img src="{{IMG_INFO}}" alt="信息页"/><div class="cap"><b>信息 / 消息</b><span>站长联系 · 给站长发消息 · 消息中心</span></div></div>
+    <div class="shot"><img src="{{IMG_MOBILE}}" alt="移动端"/><div class="cap"><b>移动端</b><span>抽屉导航 · 触控适配 · 390px 实测</span></div></div>
+  </div>
+</section>
+
+<!-- 身份组阶梯 -->
+<section class="wrap">
+  <h2 class="sec serif center">身份组阶梯</h2>
+  <div class="sec-sub center">配额 / 图床 / 分享额度逐档递增，lv0 访客防刷号全 0，新注册自动 lv0。</div>
+  <div class="tiers">
+    <div class="tier"><div class="lv">lv0</div><div class="nm">访客</div><div class="q">0 · 防刷号</div></div>
+    <div class="tier"><div class="lv">lv1</div><div class="nm">新人</div><div class="q">125M · 图床10</div></div>
+    <div class="tier"><div class="lv">lv2</div><div class="nm">成员</div><div class="q">526M · 图床20</div></div>
+    <div class="tier"><div class="lv">lv3</div><div class="nm">进阶</div><div class="q">1G · 图床50</div></div>
+    <div class="tier"><div class="lv">lv4</div><div class="nm">资深</div><div class="q">5G · 图床100</div></div>
+    <div class="tier"><div class="lv">lv5</div><div class="nm">专家</div><div class="q">10G · 图床300</div></div>
+    <div class="tier"><div class="lv">lv6</div><div class="nm">大师</div><div class="q">20G · 图床500</div></div>
+    <div class="tier"><div class="lv">lv10</div><div class="nm">至尊</div><div class="q">不限 · 管理</div></div>
+  </div>
+</section>
+
+<!-- 邀请码 -->
+<section class="wrap">
+  <div class="invite">
+    <div class="eyebrow">注册邀请码 · 注册即 lv3</div>
+    <div class="serif" style="font-size:20px;margin-top:10px">使用此码注册，自动成为 <b>lv3 进阶</b></div>
+    <code id="inv">INV-I9-PW-AO</code>
+    <div><span class="copy" onclick="copyInv()">复制邀请码</span></div>
+    <div class="steps">
+      <div class="step"><b>1</b>访问站点</div>
+      <div class="step"><b>2</b>注册填码</div>
+      <div class="step"><b>3</b>自动 lv3</div>
+      <div class="step"><b>4</b>开始使用</div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  幻想云盘 · 本地自建站 · https://zzhx.cc.cd<br/>
+  <span style="font-size:11px">本页为项目介绍，截图来自线上实拍</span>
+</footer>
+
+<script>
+  function copyInv(){
+    const t = document.getElementById('inv').textContent.trim();
+    navigator.clipboard?.writeText(t);
+    const b = document.querySelector('.invite .copy');
+    const old = b.textContent; b.textContent = '已复制 ✓';
+    setTimeout(()=>b.textContent = old, 1500);
+  }
+</script>
+</body>
+</html>

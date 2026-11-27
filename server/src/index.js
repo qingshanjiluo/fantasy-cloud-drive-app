@@ -241,17 +241,19 @@ app.post('/api/auth/register', wrap((req, res) => {
   const mail = normEmail(email);
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail)) return res.status(400).json({ error: '邮箱格式不正确' });
   if (!password || String(password).length < 6) return res.status(400).json({ error: '密码至少 6 位' });
+  let invTier = null;
   if (setting('register_invite', '0') === '1') {
     const inv = db.prepare('SELECT * FROM invites WHERE code=?').get(String(invite || '').trim());
     if (!inv || inv.used >= inv.max_use || (inv.expires_at && new Date(inv.expires_at.replace(' ', 'T') + 'Z') < new Date())) {
       return res.status(403).json({ error: '邀请码无效或已用尽' });
     }
     db.prepare('UPDATE invites SET used=used+1 WHERE code=?').run(inv.code);
+    invTier = Number(inv.target_tier ?? 0); // 邀请码权限
   }
   if (db.prepare('SELECT id FROM users WHERE lower(email)=?').get(mail)) return res.status(409).json({ error: '该邮箱已注册' });
   const review = setting('register_review', '0') === '1';
   const status = review ? 'pending' : 'active';
-  const tier = Number(setting('register_tier', '0'));
+  const tier = invTier !== null ? invTier : Number(setting('register_tier', '0'));
   const r = db.prepare('INSERT INTO users (email, password_hash, display_name, tier, status) VALUES (?,?,?,?,?)').run(
     mail, bcrypt.hashSync(String(password), 10), display_name ? String(display_name).slice(0, 40) : null, tier, status
   );
@@ -1198,15 +1200,16 @@ app.post('/api/site/settings', admin, wrap((req, res) => {
 }));
 
 app.post('/api/site/invites', admin, wrap((req, res) => {
-  const { count = 1, max_use = 1, expires_hours = 0 } = req.body || {};
+  const { count = 1, max_use = 1, expires_hours = 0, target_tier = 0 } = req.body || {};
+  const tier = Math.max(0, Math.min(10, Number(target_tier) || 0));
   const expiresAt = expires_hours ? db.prepare("SELECT datetime('now', ?) t").get(`+${Number(expires_hours)} hours`).t : null;
   const out = [];
   for (let i = 0; i < Math.min(50, Number(count)); i++) {
     const code = 'INV-' + nanoid(8).toUpperCase();
-    db.prepare('INSERT INTO invites (code, created_by, max_use, expires_at) VALUES (?,?,?,?)').run(code, req.user.sub, Number(max_use), expiresAt);
+    db.prepare('INSERT INTO invites (code, created_by, target_tier, max_use, expires_at) VALUES (?,?,?,?,?)').run(code, req.user.sub, tier, Number(max_use), expiresAt);
     out.push(code);
   }
-  res.json({ codes: out });
+  res.json({ codes: out, target_tier: tier });
 }));
 
 app.post('/api/site/redeems', admin, wrap((req, res) => {

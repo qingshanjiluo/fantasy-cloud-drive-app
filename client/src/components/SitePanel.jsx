@@ -92,8 +92,9 @@ export function SitePanel() {
     const count = Number(document.getElementById('inv-count')?.value || 5);
     const maxUse = Number(document.getElementById('inv-use')?.value || 1);
     const expH = Number(document.getElementById('inv-exp')?.value || 0);
-    const r = await api.post('/api/site/invites', { count, max_use: maxUse, expires_hours: expH });
-    toast.ok(`已生成 ${r.codes.length} 个邀请码`);
+    const tier = Number(document.getElementById('inv-tier')?.value || 0);
+    const r = await api.post('/api/site/invites', { count, max_use: maxUse, expires_hours: expH, target_tier: tier });
+    toast.ok(`已生成 ${r.codes.length} 个 lv${r.target_tier} 邀请码`);
     load();
   };
   const genRedeems = async () => {
@@ -180,18 +181,27 @@ export function SitePanel() {
           <div className="flex items-center justify-between">
             <h3 className="eyebrow">邀请码（注册）</h3>
             <button className="btn btn-sm" onClick={genInvites}><Icon name="plus" size={11} />生成</button>
+            <button className="btn btn-sm" title="快捷：生成 1 个注册即 lv3 的邀请码" onClick={async () => {
+              document.getElementById('inv-count').value = 1;
+              document.getElementById('inv-tier').value = 3;
+              await genInvites();
+            }}>生成 lv3 邀请码</button>
           </div>
           <div className="mt-2 flex items-center gap-2 text-[11.5px]">
             <span className="text-muted">数量</span><input id="inv-count" className="input w-[52px]" type="number" defaultValue={5} min={1} max={50} />
             <span className="text-muted">次数</span><input id="inv-use" className="input w-[52px]" type="number" defaultValue={1} min={1} />
             <span className="text-muted">过期(h)</span><input id="inv-exp" className="input w-[64px]" type="number" defaultValue={0} min={0} title="0=不过期" />
+            <span className="text-muted">权限</span>
+            <select id="inv-tier" className="select" defaultValue={0} title="注册后身份组">
+              {roles.map((r) => <option key={r.tier} value={r.tier}>lv{r.tier} {r.name}</option>)}
+            </select>
           </div>
           <div className="mt-3 max-h-[140px] overflow-auto">
             {data.invites.length === 0 && <p className="text-[11.5px] text-muted">暂无</p>}
             {data.invites.map((i) => (
               <div key={i.code} className="flex items-center justify-between border-b border-hair py-1.5 last:border-0">
-                <code className="text-[12px] text-brass">{i.code}</code>
-                <span className="mono text-[10px] text-muted">{i.used}/{i.max_use} 次</span>
+                <span className="mono text-[11px]">{i.code}</span>
+                <span className="mono text-[10px] text-muted">{i.target_tier ? `lv${i.target_tier} · ` : ''}{i.used}/{i.max_use}{i.expires_at ? ` · 至 ${i.expires_at}` : ''}</span>
               </div>
             ))}
           </div>

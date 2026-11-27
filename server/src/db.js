@@ -95,6 +95,7 @@ addColumn('users', 'avatar', 'TEXT');                   // /branding/... 或外�
 addColumn('users', 'bio', 'TEXT');                       // 个性签名
 addColumn('users', 'real_name', 'TEXT');                // 基础信息：姓名
 addColumn('users', 'website', 'TEXT');                  // 基础信息：主页
+addColumn('invites', 'target_tier', 'INTEGER DEFAULT 0'); // 邀请码权限（注册后身份组 lv0-10）
 raw.exec(`
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -138,6 +139,7 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS invites (
   code TEXT PRIMARY KEY,
   created_by INTEGER,
+  target_tier INTEGER NOT NULL DEFAULT 0,
   max_use INTEGER NOT NULL DEFAULT 1,
   used INTEGER NOT NULL DEFAULT 0,
   expires_at TEXT,
