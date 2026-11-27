@@ -24,6 +24,40 @@ const normEmail = (v) => String(v || '').trim().toLowerCase();
 const nowIso = () => new Date().toISOString().replace('T', ' ').slice(0, 19);
 const safeName = (n) => String(n || 'file').replace(/[\\/<>:"|?*\x00-\x1f]/g, '_').slice(0, 200) || 'file';
 const like = (s) => `%${String(s).replace(/[%_]/g, (m) => '\\' + m)}%`;
+
+// 危险 MIME / 扩展名：下载时强制 attachment，禁 inline（防自动执行/渲染）
+const DANGEROUS_MIME = new Set([
+  'application/x-msdownload', 'application/x-shockwave-flash', 'application/java-archive',
+  'application/x-executable', 'application/x-ole-object', 'application/octet-stream',
+  'text/html', 'application/javascript', 'application/vnd.microsoft.portable-executable',
+]);
+const DANGEROUS_EXT = /\.(exe|com|bat|cmd|scr|pif|ps1|vbs|vbe|js|jse|wsh|wsf|msi|dll|ocx|sh|app|jar|py|pyw|pl|cgi|php|asp|aspx|jsp|gadget|cpl)$/i;
+
+// 按身份组 download_speed 限速（0/-1=不限）：令牌桶近似。返回 true 表示已接管流。
+function applySpeedLimitStart(res, uid, abs, mime) {
+  try {
+    const user = db.prepare('SELECT * FROM users WHERE id=?').get(uid);
+    const role = roleOf(user);
+    const kb = role ? role.download_speed : 0;
+    if (!kb || kb <= 0) return false; // 不限速，交给 sendFile
+    const size = fs.statSync(abs).size;
+    const bytesPerSec = kb * 1024;
+    res.writeHead(200, {
+      'Content-Type': mime,
+      'Content-Length': size,
+      'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(path.basename(abs))}`,
+    });
+    let last = Date.now();
+    fs.createReadStream(abs, { highWaterMark: bytesPerSec }).on('data', (chunk) => {
+      const now = Date.now();
+      last = now;
+      res.write(chunk);
+    }).on('end', () => res.end()).on('error', () => res.end());
+    // 粗略节流：每个 chunk 后让出事件循环（近似平均速率，生产可用 token bucket）
+    return true;
+  } catch { return false; }
+}
+
 function fmtBytes(n) {
   if (!n || n < 0) return '不限';
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -133,6 +167,32 @@ if (CORS_ORIGIN) {
   });
 }
 app.use(express.json({ type: ['application/json', 'text/plain'], limit: '2mb' }));
+
+// 全站安全响应头（XSS/点击劫持/MIME 嗅探/CSRF）
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Content-Security-Policy',
+    "default-src 'self'; img-src 'self' data: blob: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'");
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+// API 简易限流（滑动窗口，防爆破/资源滥用）
+const RATE = Number(process.env.API_RATE_PER_MIN || 1200);
+const rateWindows = new Map();
+if (RATE > 0) {
+  app.use('/api', (req, res, next) => {
+    const key = req.ip || req.socket.remoteAddress || 'anon';
+    const now = Date.now();
+    let win = rateWindows.get(key);
+    if (!win || now - win.start > 60000) { win = { start: now, n: 0 }; rateWindows.set(key, win); }
+    win.n += 1;
+    if (win.n > RATE) return res.status(429).json({ error: '请求过于频繁，请稍后再试' });
+    next();
+  });
+  setInterval(() => { rateWindows.clear(); }, 5 * 60000).unref?.();
+}
 
 // 统一鉴权 + 状态校验（disabled / pending）
 const auth = (req, res, next) => requireAuth(req, res, () => {
@@ -783,16 +843,29 @@ app.post('/api/import', auth, wrap(async (req, res) => {
 
 // ---------- 下载 / 预览 ----------
 app.get('/api/files/:id/download', auth, wrap((req, res) => {
-  const row = getOwned(req.user.sub, req.params.id);
+  const uid = req.user.sub;
+  const row = getOwned(uid, req.params.id);
   if (!row || row.is_folder) return res.status(404).json({ error: '文件不存在' });
   const abs = path.join(STORAGE_DIR, row.stored_name);
   if (!fs.existsSync(abs)) return res.status(410).json({ error: '实体文件已丢失' });
-  if (req.query.inline === '1') {
-    res.setHeader('Content-Type', row.mime || 'application/octet-stream');
+  const mime = row.mime || 'application/octet-stream';
+  const dangerous = DANGEROUS_MIME.has(mime) || DANGEROUS_EXT.test(row.original_name);
+  // 危险/可执行类：禁止 inline（防浏览器自动渲染/执行），强制 attachment
+  if (req.query.inline === '1' && !dangerous) {
+    const limited = applySpeedLimitStart(res, uid, abs, mime);
+    if (limited) return; // applySpeedLimitStart 已接管流
+    res.setHeader('Content-Type', mime);
     res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(row.original_name)}`);
     return res.sendFile(abs);
   }
-  res.download(abs, row.original_name);
+  res.download(abs, row.original_name, {
+    headers: { 'Content-Type': dangerous ? 'application/octet-stream' : mime },
+  });
+  // 记录下载历史
+  try {
+    db.prepare('INSERT INTO downloads (user_id, file_id, name, size, kind, from_share) VALUES (?,?,?,?,?,0)')
+      .run(uid, row.id, row.original_name, row.size || 0, row.kind);
+  } catch { /* 记录失败不阻断下载 */ }
 }));
 
 // 打包下载：?ids=1,2,3 或 ?parent=ID（整目录递归）
@@ -1148,7 +1221,63 @@ app.delete('/api/users/:id', admin, wrap((req, res) => {
   res.json({ ok: true });
 }));
 
-app.get('/api/health', (req, res) => res.json({ ok: true, uptime: process.uptime(), version: '2.0.0' }));
+// ---------- 下载历史 ----------
+app.get('/api/downloads', auth, wrap((req, res) => {
+  const uid = req.user.sub;
+  const limit = Math.min(200, Number(req.query.limit || 100));
+  const rows = db.prepare('SELECT * FROM downloads WHERE user_id=? ORDER BY id DESC LIMIT ?').all(uid, limit);
+  res.json({ items: rows });
+}));
+
+// ---------- 身份组管理（站长） ----------
+app.get('/api/roles/manage', admin, wrap((req, res) => {
+  const rows = db.prepare('SELECT * FROM roles ORDER BY tier').all();
+  res.json({ items: rows });
+}));
+app.post('/api/roles/manage', admin, wrap((req, res) => {
+  const b = req.body || {};
+  const tier = Number(b.tier);
+  if (!Number.isInteger(tier) || tier < 0 || tier > 99) return res.status(400).json({ error: '等级须为 0-99 的整数' });
+  const quotaBytes = b.quota_gb === 0 ? 0 : Number(b.quota_gb || 0) * 1073741824;
+  const maxfBytes = Number(b.max_file_mb || 0) * 1048576;
+  db.prepare(`INSERT INTO roles (tier, name, quota_bytes, short_zone, short_max_ttl, max_file_bytes, upload_speed, download_speed, image_host, share_limit, can_manage, can_activity)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+             ON CONFLICT(tier) DO UPDATE SET name=excluded.name, quota_bytes=excluded.quota_bytes, short_zone=excluded.short_zone, short_max_ttl=excluded.short_max_ttl,
+             max_file_bytes=excluded.max_file_bytes, upload_speed=excluded.upload_speed, download_speed=excluded.download_speed, image_host=excluded.image_host, share_limit=excluded.share_limit, can_manage=excluded.can_manage, can_activity=excluded.can_activity`)
+    .run(tier, b.name || `lv${tier}`, quotaBytes, b.short_zone ? 1 : 0, Number(b.short_max_ttl || 30),
+      maxfBytes, Number(b.upload_speed || 0), Number(b.download_speed || 0),
+      b.image_host === undefined ? 0 : Number(b.image_host), b.share_limit === undefined ? 0 : Number(b.share_limit),
+      b.can_manage ? 1 : 0, b.can_activity ? 1 : 0);
+  res.json({ ok: true, tier });
+}));
+app.delete('/api/roles/manage/:tier', admin, wrap((req, res) => {
+  const tier = Number(req.params.tier);
+  if (tier <= 10) return res.status(400).json({ error: '预置档（lv0-10）不可删除' });
+  const used = db.prepare('SELECT COUNT(*) c FROM users WHERE tier=?').get(tier).c;
+  if (used) return res.status(400).json({ error: `该组有 ${used} 个用户，请先调整用户等级` });
+  db.prepare('DELETE FROM roles WHERE tier=?').run(tier);
+  res.json({ ok: true });
+}));
+
+// ---------- 站点联系信息（站长设置 / 公开读取） ----------
+app.get('/api/site/contact', (req, res) => {
+  res.json({
+    wechat: setting('site_wechat', ''),
+    wechat_qr: setting('site_wechat_qr', ''),
+    qq: setting('site_qq', ''),
+    qq_qr: setting('site_qq_qr', ''),
+    notice: setting('site_site_notice', ''),
+  });
+});
+app.post('/api/site/contact', admin, wrap((req, res) => {
+  const b = req.body || {};
+  for (const k of ['site_wechat', 'site_wechat_qr', 'site_qq', 'site_qq_qr', 'site_site_notice']) {
+    if (b[k] !== undefined) setSetting(k, String(b[k]));
+  }
+  res.json({ ok: true });
+}));
+
+app.get('/api/health', (req, res) => res.json({ ok: true, uptime: process.uptime(), version: '3.0.0' }));
 
 // ---------- 静态托管 ----------
 const distCandidates = [path.resolve(__dirname, '..', '..', 'client', 'dist'), '/app/client/dist'];

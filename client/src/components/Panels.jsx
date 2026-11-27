@@ -2,6 +2,211 @@ import React, { useEffect, useState } from 'react';
 import { Icon, useToast, useConfirm } from '../ui.jsx';
 import { api, fmtSize, fmtTime } from '../api.js';
 
+/* ---------------- 下载中心（当前下载 + 历史 + 位置/并发） ---------------- */
+export function DownloadCenter({ downloads, uploads, conc, setConc, onRefresh }) {
+  const toast = useToast();
+  const [savedTo, setSavedTo] = useState('浏览器默认（下载）文件夹');
+  const [browse, setBrowse] = useState(false);
+  const cur = uploads.filter((u) => u.status === 'uploading' || u.status === 'queued');
+
+  const pickDir = () => {
+    setBrowse(true);
+    // 浏览器沙箱：可用 File System Access API 选目录（若支持）
+    if (window.showDirectoryPicker) {
+      window.showDirectoryPicker().then((d) => {
+        setSavedTo(d.name || '已选目录');
+        toast.ok(`下载位置：${d.name}`);
+      }).catch(() => {});
+    } else {
+      // 降级：仅记录意图（下载仍落浏览器默认目录）
+      const n = window.prompt('输入保存位置提示（浏览器仍使用默认下载目录，此处仅标注）', savedTo);
+      if (n) setSavedTo(n);
+    }
+    setBrowse(false);
+  };
+
+  return (
+    <div className="max-w-[860px] space-y-6">
+      <div>
+        <h2 className="serif text-[22px]">下载中心</h2>
+        <p className="mt-1 text-[12px] text-muted">当前任务、历史下载与下载位置、并发设置。</p>
+      </div>
+
+      {/* 设置 */}
+      <section className="card p-5">
+        <div className="flex flex-wrap items-center gap-4">
+          <label className="flex items-center gap-2 text-[12.5px]">
+            下载位置
+            <button className="btn btn-sm" onClick={pickDir}>{savedTo}</button>
+          </label>
+          <label className="flex items-center gap-2 text-[12.5px]">
+            并发上传
+            <select className="select w-[64px]" value={conc} onChange={(e) => setConc(e.target.value)}>
+              {[1, 2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </label>
+          <button className="btn btn-ghost btn-sm ml-auto" onClick={onRefresh}>刷新历史</button>
+        </div>
+      </section>
+
+      {/* 当前任务 */}
+      <section className="card p-5">
+        <h3 className="eyebrow">当前任务 <span className="mono text-muted">({cur.length})</span></h3>
+        {cur.length === 0 && <p className="mt-2 text-[11.5px] text-muted">暂无进行中的上传</p>}
+        {cur.map((u) => (
+          <div key={u.id} className="flex items-center justify-between border-b border-hair py-2 last:border-0">
+            <span className="truncate text-[12.5px]">{u.name}</span>
+            <span className="mono text-[10.5px] text-muted">
+              {u.chunked && u.speed > 0 ? `${(u.speed / 1024 / 1024).toFixed(1)} MB/s · ` : ''}{u.progress}%
+            </span>
+          </div>
+        ))}
+      </section>
+
+      {/* 历史 */}
+      <section className="card overflow-hidden">
+        <div className="px-5 pt-4"><h3 className="eyebrow">历史下载</h3></div>
+        <div className="mt-2">
+          {downloads.length === 0 && <p className="px-5 py-8 text-center text-[11.5px] text-muted">暂无下载记录</p>}
+          {downloads.map((d) => (
+            <div key={d.id} className="flex items-center justify-between border-b border-hair px-5 py-2.5 last:border-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-brass"><Icon name="download" size={13} /></span>
+                <span className="truncate text-[12.5px]">{d.name}</span>
+                {d.from_share ? <span className="chip" style={{ padding: '1px 6px', fontSize: 9 }}>分享</span> : null}
+              </div>
+              <div className="mono flex-none text-[10px] text-muted">{fmtSize(d.size)} · {fmtTime(d.created_at)}</div>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/* ---------------- 身份组管理（站长增改档位） ---------------- */
+export function RoleManagePanel({ me, roles = [] }) {
+  const toast = useToast();
+  const confirm = useConfirm();
+  const [rows, setRows] = useState([]);
+  const [editing, setEditing] = useState(null); // {tier, name, quota_gb, short_max_ttl, max_file_mb, upload_speed, download_speed, image_host, share_limit, can_manage}
+
+  const load = () => {
+    if (!me?.is_admin) return;
+    api.manageRoles().then((d) => setRows(d.items || [])).catch((e) => toast.err(e.message));
+  };
+  useEffect(load, [me?.is_admin]);
+
+  if (!me?.is_admin) return <div className="py-14 text-center text-[12px] text-muted">仅管理员可管理身份组</div>;
+
+  const openEdit = (r) => setEditing({
+    tier: r.tier, name: r.name, quota_gb: r.quota_bytes === 0 ? 0 : Math.round(r.quota_bytes / 1073741824),
+    short_max_ttl: r.short_max_ttl, max_file_mb: r.max_file_bytes === 0 ? 0 : Math.round(r.max_file_bytes / 1048576),
+    upload_speed: r.upload_speed, download_speed: r.download_speed,
+    image_host: r.image_host, share_limit: r.share_limit, can_manage: !!r.can_manage,
+    short_zone: !!r.short_zone,
+  });
+
+  const save = async () => {
+    try {
+      await api.saveRole(editing);
+      toast.ok(`lv${editing.tier} 已更新`);
+      setEditing(null);
+      load();
+    } catch (e) { toast.err(e.message); }
+  };
+
+  const remove = async (r) => {
+    if (!(await confirm({ title: '删除身份组', message: `将删除 lv${r.tier}（${r.name}），需该组无用户。`, danger: true, confirmText: '删除' }))) return;
+    try { await api.deleteRole(r.tier); toast.ok('已删除'); load(); }
+    catch (e) { toast.err(e.message); }
+  };
+
+  return (
+    <div className="max-w-[1000px] space-y-5">
+      <div>
+        <h2 className="serif text-[22px]">身份组管理</h2>
+        <p className="mt-1 text-[12px] text-muted">站长可增改各档配额、限速、图床与分享额度。lv0-10 为预置档，可改参数不可删。</p>
+      </div>
+
+      {editing && (
+        <div className="card fade-up p-5">
+          <h3 className="eyebrow">编辑 lv{editing.tier}</h3>
+          <div className="mt-3 grid grid-cols-3 gap-3">
+            <label><span className="text-[11px] text-muted">名称</span><input className="input mt-1" value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} /></label>
+            <label><span className="text-[11px] text-muted">存储(GB，0=不限)</span><input className="input mt-1" type="number" value={editing.quota_gb} onChange={(e) => setEditing({ ...editing, quota_gb: Number(e.target.value) })} /></label>
+            <label><span className="text-[11px] text-muted">单文件(MB，0=不限)</span><input className="input mt-1" type="number" value={editing.max_file_mb} onChange={(e) => setEditing({ ...editing, max_file_mb: Number(e.target.value) })} /></label>
+            <label><span className="text-[11px] text-muted">上传限速(KB/s，0=不限)</span><input className="input mt-1" type="number" value={editing.upload_speed} onChange={(e) => setEditing({ ...editing, upload_speed: Number(e.target.value) })} /></label>
+            <label><span className="text-[11px] text-muted">下载限速(KB/s，0=不限)</span><input className="input mt-1" type="number" value={editing.download_speed} onChange={(e) => setEditing({ ...editing, download_speed: Number(e.target.value) })} /></label>
+            <label><span className="text-[11px] text-muted">图床配额(-1不限/0禁用)</span><input className="input mt-1" type="number" value={editing.image_host} onChange={(e) => setEditing({ ...editing, image_host: Number(e.target.value) })} /></label>
+            <label><span className="text-[11px] text-muted">分享额度(-1不限/0禁用)</span><input className="input mt-1" type="number" value={editing.share_limit} onChange={(e) => setEditing({ ...editing, share_limit: Number(e.target.value) })} /></label>
+            <label><span className="text-[11px] text-muted">短存TTL(天)</span><input className="input mt-1" type="number" value={editing.short_max_ttl} onChange={(e) => setEditing({ ...editing, short_max_ttl: Number(e.target.value) })} /></label>
+            <label className="flex items-end gap-2 text-[11.5px]"><input type="checkbox" checked={editing.can_manage} onChange={(e) => setEditing({ ...editing, can_manage: e.target.checked })} />可管理</label>
+          </div>
+          <div className="mt-4 flex justify-end gap-2">
+            <button className="btn btn-ghost" onClick={() => setEditing(null)}>取消</button>
+            <button className="btn btn-primary" onClick={save}>保存</button>
+          </div>
+        </div>
+      )}
+
+      <div className="card overflow-hidden">
+        <div className="row row-head" style={{ gridTemplateColumns: '70px 90px 1fr 90px 90px 90px 110px 90px 90px', cursor: 'default' }}>
+          <div>等级</div><div>名称</div><div>存储</div><div>单文件</div><div>限速</div><div>图床</div><div>分享</div><div>短存</div><div className="text-right">操作</div>
+        </div>
+        {rows.map((r) => (
+          <div key={r.tier} className="row group" style={{ gridTemplateColumns: '70px 90px 1fr 90px 90px 90px 110px 90px 90px' }}>
+            <div className="mono text-[11px] text-brass">lv{r.tier}</div>
+            <div className="text-[12px]">{r.name}</div>
+            <div className="mono text-[11px] text-muted">{r.quota_bytes === 0 ? '不限' : fmtSize(r.quota_bytes)}</div>
+            <div className="mono text-[11px] text-muted">{r.max_file_bytes === 0 ? '不限' : fmtSize(r.max_file_bytes)}</div>
+            <div className="mono text-[11px] text-muted">{r.upload_speed === 0 ? '不限' : `${fmtSize(r.upload_speed)}/s`}</div>
+            <div className="mono text-[11px] text-muted">{r.image_host === -1 ? '不限' : r.image_host === 0 ? '禁用' : r.image_host}</div>
+            <div className="mono text-[11px] text-muted">{r.share_limit === -1 ? '不限' : r.share_limit === 0 ? '禁用' : r.share_limit}</div>
+            <div className="mono text-[11px] text-muted">{r.short_zone ? `${r.short_max_ttl}天` : '禁用'}</div>
+            <div className="flex justify-end gap-1 opacity-0 group-hover:opacity-100">
+              <button className="btn btn-ghost btn-sm" onClick={() => openEdit(r)}>编辑</button>
+              {r.tier > 10 && <button className="btn btn-ghost btn-sm" style={{ color: 'var(--danger)' }} onClick={() => remove(r)}>删除</button>}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- 信息页（站长微信/QQ + 二维码） ---------------- */
+export function InfoPanel({ contact }) {
+  const has = contact && (contact.wechat || contact.qq || contact.wechat_qr || contact.qq_qr);
+  return (
+    <div className="max-w-[640px] space-y-6">
+      <div>
+        <h2 className="serif text-[22px]">信息</h2>
+        <p className="mt-1 text-[12px] text-muted">站长联系方式与二维码。</p>
+      </div>
+      {!has && <div className="card p-10 text-center text-[12px] text-muted">站长尚未填写联系信息</div>}
+      {contact.wechat && (
+        <section className="card flex items-center gap-5 p-6">
+          <div className="flex-1">
+            <div className="eyebrow">站长微信</div>
+            <div className="mt-2 text-[16px]">{contact.wechat}</div>
+          </div>
+          {contact.wechat_qr && <img src={contact.wechat_qr} alt="微信二维码" className="h-[132px] w-[132px] border border-hair object-contain" />}
+        </section>
+      )}
+      {contact.qq && (
+        <section className="card flex items-center gap-5 p-6">
+          <div className="flex-1">
+            <div className="eyebrow">站长 QQ</div>
+            <div className="mt-2 text-[16px]">{contact.qq}</div>
+          </div>
+          {contact.qq_qr && <img src={contact.qq_qr} alt="QQ 二维码" className="h-[132px] w-[132px] border border-hair object-contain" />}
+        </section>
+      )}
+    </div>
+  );
+}
+
 /* ---------------- 用户管理 ---------------- */
 export function UsersPanel({ me, roles = [] }) {
   const toast = useToast();
@@ -251,9 +456,13 @@ export function SettingsPanel({ me, roles = [], onUserChange, theme, setTheme })
           <div><span className="text-muted">单文件上限</span><div className="mono">{role ? (role.max_file_bytes === 0 ? '不限' : fmtSize(role.max_file_bytes)) : '—'}</div></div>
           <div><span className="text-muted">图床</span><div className="mono">{role ? (role.image_host === 0 ? '禁用' : role.image_host === -1 ? '不限' : `${role.image_host} 个`) : '—'}</div></div>
         </div>
-        <div className="mt-4 flex gap-2">
+        <div className="mt-4 flex flex-wrap items-center gap-2">
           <input className="input flex-1" placeholder="输入兑换码（RV-xxxx）升级身份组" value={redeemCode} onChange={(e) => setRedeemCode(e.target.value)} />
-          <button className="btn btn-primary" disabled={!redeemCode} onClick={doRedeem}>兑换</button>
+          <button className="btn btn-primary" disabled={!redeemCode} onClick={doRedeem}>兑换升级</button>
+          <button className="btn" disabled={!redeemCode} onClick={doRedeem}>快速兑换</button>
+        </div>
+        <div className="mt-3 text-[11px] text-muted">
+          兑换码由站长发放，兑换后即时提升身份组等级（{role?.name || '当前组'}）。
         </div>
       </section>
 

@@ -6,7 +6,7 @@ import { FileList } from './components/FileList.jsx';
 import { Preview } from './components/Preview.jsx';
 import { UploadPanel } from './components/UploadPanel.jsx';
 import { NewFolderDialog, RenameDialog, MoveDialog, ShareDialog, UrlImportDialog } from './components/Dialogs.jsx';
-import { UsersPanel, ActivityPanel, SharesPanel, SettingsPanel } from './components/Panels.jsx';
+import { UsersPanel, ActivityPanel, SharesPanel, SettingsPanel, RoleManagePanel, DownloadCenter, InfoPanel } from './components/Panels.jsx';
 import { SitePanel } from './components/SitePanel.jsx';
 import { FileTree } from './components/FileTree.jsx';
 import { PublicShare } from './components/PublicShare.jsx';
@@ -67,10 +67,14 @@ function Shell() {
   const [sort, setSort] = useLocalState('fcd_sort', 'created_at');
   const [dir, setDir] = useLocalState('fcd_dir', 'desc');
   const [viewMode, setViewMode] = useLocalState('fcd_view', 'list');
+  const [conc, setConc] = useLocalState('fcd_conc', '3');
+  const [downloads, setDownloads] = useState([]);
+  const [contact, setContact] = useState({});
 
   const [parent, setParent] = useState(null);
   const [crumbs, setCrumbs] = useState([]);
   const [items, setItems] = useState([]);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [stats, setStats] = useState(null);
   const [selected, setSelected] = useState(() => new Set());
@@ -129,6 +133,7 @@ function Shell() {
         const data = await api.get(`/api/files?${params.toString()}`);
         // 图床 token：取 /api/images 里对应 file_id 的 token
         setItems(data.items || []);
+        setTotal(data.total || 0);
         setCrumbs(data.crumbs || []);
         const imgFiles = (data.items || []).filter((i) => i.kind === 'image' && !i.is_folder);
         if (imgFiles.length) {
@@ -148,6 +153,14 @@ function Shell() {
   }, [view, zone, typeFilter, debouncedQ, parent, sort, dir, toast]);
 
   useEffect(() => { if (user) load(); }, [user, load]);
+  useEffect(() => {
+    if (view === 'center' && user) {
+      api.downloads(100).then((d) => setDownloads(d.items || [])).catch(() => {});
+    }
+    if (view === 'info') {
+      api.siteContact().then(setContact).catch(() => {});
+    }
+  }, [view, user]);
   useEffect(() => { setSelected(new Set()); anchorRef.current = null; }, [view, parent, zone, typeFilter, debouncedQ]);
 
   const toggle = (it, e) => {
@@ -173,8 +186,12 @@ function Shell() {
   const selectedItems = useMemo(() => items.filter((i) => selected.has(i.id)), [items, selected]);
 
   const runJobs = async (jobs) => {
-    for (const job of jobs) {
-      setUploads((prev) => prev.map((u) => (u.id === job.id ? { ...u, status: 'uploading', chunked: job.file.size > 20 * 1024 * 1024 } : u)));
+    // 并发池：最多 concurrency 个任务并行，其余排队
+    const concurrency = Number(conc) || 3;
+    const queue = [...jobs];
+    const patch = (id, p) => setUploads((prev) => prev.map((u) => (u.id === id ? { ...u, ...p } : u)));
+    const runOne = async (job) => {
+      patch(job.id, { status: 'uploading', chunked: job.file.size > 20 * 1024 * 1024 });
       try {
         if (job.file.size > 20 * 1024 * 1024) {
           await api.uploadChunked(job.file, {
@@ -183,7 +200,7 @@ function Shell() {
             zone: zone === 'short' ? 'short' : 'long',
             ttl: zone === 'short' ? ttl : null,
             signal: job.controller.signal,
-            onProgress: (pct, meta) => setUploads((prev) => prev.map((u) => (u.id === job.id ? { ...u, progress: pct, speed: meta.speed, part: meta.part, parts: meta.parts, uid: meta.uid } : u))),
+            onProgress: (pct, meta) => patch(job.id, { progress: pct, speed: meta.speed, part: meta.part, parts: meta.parts, uid: meta.uid }),
           });
         } else {
           const fd = new FormData();
@@ -194,14 +211,23 @@ function Shell() {
           if (job.relPath) fd.append('paths', JSON.stringify([job.relPath]));
           await api.uploadSmall(fd, {
             signal: job.controller.signal,
-            onProgress: (p) => setUploads((prev) => prev.map((u) => (u.id === job.id ? { ...u, progress: p } : u))),
+            onProgress: (p) => patch(job.id, { progress: p }),
           });
         }
-        setUploads((prev) => prev.map((u) => (u.id === job.id ? { ...u, status: 'done', progress: 100 } : u)));
+        patch(job.id, { status: 'done', progress: 100 });
       } catch (e) {
-        setUploads((prev) => prev.map((u) => (u.id === job.id ? { ...u, status: e.message === '已取消' ? 'canceled' : 'error', error: e.message, uid: job.uid } : u)));
+        patch(job.id, { status: e.message === '已取消' ? 'canceled' : 'error', error: e.message, uid: job.uid });
       }
-    }
+    };
+    let i = 0;
+    const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+      while (i < queue.length) {
+        const job = queue[i];
+        i += 1;
+        await runOne(job);
+      }
+    });
+    await Promise.all(workers);
     load();
   };
 
@@ -434,20 +460,25 @@ function Shell() {
     { id: 'files', label: '全部文件', icon: 'folder' },
     { id: 'starred', label: '收藏', icon: 'star' },
     { id: 'trash', label: '回收站', icon: 'trash' },
+    { id: 'center', label: '下载中心', icon: 'download' },
     { id: 'shares', label: '分享', icon: 'share' },
   ];
   const adminItems = [
     { id: 'users', label: '用户管理', icon: 'users' },
+    { id: 'roles', label: '身份组管理', icon: 'users' },
     { id: 'activity', label: '活动记录', icon: 'activity' },
     { id: 'site', label: '站长工具', icon: 'settings' },
     { id: 'settings', label: '设置', icon: 'settings' },
+  ];
+  const infoItems = [
+    { id: 'info', label: '信息', icon: 'activity' },
   ];
   const usedPct = stats?.used_pct ?? 0;
   const role = roles.find((r) => r.tier === Number(user?.tier ?? 0));
 
   return (
     <div className="flex min-h-screen bg-ivory">
-      <aside className="hidden w-[248px] flex-none flex-col border-r border-hair bg-surface px-4 py-5 lg:flex">
+      <aside className="sticky top-0 hidden h-screen w-[248px] flex-none flex-col overflow-y-auto border-r border-hair bg-surface px-4 py-5 lg:flex">
         <div className="flex items-center gap-2.5 px-2">
           {user.logo ? <img src={user.logo} alt="" className="h-[18px] w-[18px]" /> : <span className="text-brass"><Icon name="logo" size={17} /></span>}
           <div>
@@ -511,8 +542,23 @@ function Shell() {
               className="nav-item"
               data-active={view === n.id}
               onClick={() => setView(n.id)}
-              disabled={(n.id === 'users' || n.id === 'site' || n.id === 'activity') && !user.is_admin}
-              style={{ opacity: (n.id === 'users' || n.id === 'site' || n.id === 'activity') && !user.is_admin ? 0.4 : 1 }}
+              disabled={!user.is_admin}
+              style={{ opacity: !user.is_admin ? 0.4 : 1 }}
+            >
+              <span className="nav-dot" />
+              <Icon name={n.icon} size={14} />
+              <span className="flex-1">{n.label}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="mt-6 space-y-0.5">
+          {infoItems.map((n) => (
+            <button
+              key={n.id}
+              className="nav-item"
+              data-active={view === n.id}
+              onClick={() => setView(n.id)}
             >
               <span className="nav-dot" />
               <Icon name={n.icon} size={14} />
@@ -701,14 +747,37 @@ function Shell() {
                   dir={dir}
                   onSort={(k) => { if (sort === k) setDir(dir === 'asc' ? 'desc' : 'asc'); else { setSort(k); setDir('asc'); } }}
                 />
+                {total > items.length && (
+                  <button
+                    className="btn btn-ghost mt-3 w-full justify-center"
+                    onClick={() => {
+                      // 追加下一页：临时放大 limit 重新拉取
+                      const p2 = new URLSearchParams();
+                      if (debouncedQ) p2.set('q', debouncedQ);
+                      if (zone !== 'all' && view !== 'trash' && view !== 'starred') p2.set('zone', zone);
+                      if (typeFilter !== 'all') p2.set('type', typeFilter);
+                      if (view === 'starred') p2.set('starred', '1');
+                      if (view === 'trash') p2.set('trash', '1');
+                      else if (parent) p2.set('parent', parent);
+                      p2.set('sort', sort); p2.set('dir', dir);
+                      p2.set('limit', String(Math.min(200, items.length + 100)));
+                      api.get(`/api/files?${p2.toString()}`).then((d) => { setItems(d.items || []); setTotal(d.total || 0); }).catch(() => {});
+                    }}
+                  >
+                    加载更多（已显示 {items.length} / {total}）
+                  </button>
+                )}
               </div>
             </>
           )}
 
           {view === 'users' && <UsersPanel me={user} roles={roles} />}
+          {view === 'roles' && <RoleManagePanel me={user} roles={roles} />}
           {view === 'activity' && <ActivityPanel />}
           {view === 'shares' && <SharesPanel />}
           {view === 'site' && <SitePanel />}
+          {view === 'center' && <DownloadCenter downloads={downloads} uploads={uploads} conc={conc} setConc={setConc} onRefresh={() => api.downloads(100).then((d) => setDownloads(d.items || [])).catch(() => {})} />}
+          {view === 'info' && <InfoPanel contact={contact} />}
           {view === 'settings' && <SettingsPanel me={user} roles={roles} onUserChange={setUser} theme={theme} setTheme={setTheme} />}
         </div>
       </main>

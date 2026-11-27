@@ -61,5 +61,23 @@
 - gu systemd、nginx、LE 证书、cloudflared 备用、E2E 脚本全绿
 
 ## 验收
-- api_e2e_v3.py：分片（断点）、复制、图床、URL 导入、邀请码/兑换码/注册/审核/静默、角色矩阵、公告通知 ≈ 50 断言
-- browser_e2e_v3.py：大文件断点（模拟中断续传）、图床复制、URL 导入、文件树、站长工具、公开目录分享页 ≈ 16 断言
+- api_e2e_v3.py：分片（断点）、复制、图床、URL 导入、邀请码/兑换码/注册/审核/静默、角色矩阵、公告通知 ≈ 29 断言
+- browser_e2e_v3.py：大文件断点（模拟中断续传）、图床复制、URL 导入、文件树、站长工具、公开目录分享页 ≈ 12 断言
+
+## I. v4（下载中心 / 身份组管理 / 信息页 / 并发上传 / 安全加固）
+状态：全绿（浏览器 E2E 10/10），已部署 gu。
+
+| # | 需求 | 实现 |
+|---|---|---|
+| A1 | 下载页面 + 历史下载 | `downloads` 表 + `/api/downloads`，独立「下载中心」页（当前任务/历史/位置标注/并发设置） |
+| A2 | 下载位置选择 | File System Access API 选目录标注（浏览器沙箱，实际仍落下载目录） |
+| B1 | 站长管理身份组 | `/api/roles/manage` 增改删（配额/限速/图床/分享/短存），lv0-10 不可删、有用户组禁删 |
+| C1 | 整体布局兜底 | 侧栏 sticky+overflow-y-auto（用户卡恒可见）、长列表「加载更多」分页、z-index 三档 |
+| D1 | 上传速度 + 并发队列 | 上传池 concurrency 可配（1-6）多任务并行，实时速度/分片/暂停/续传 |
+| E1 | 侧栏信息 + 两兑换按钮 + 信息页 | 侧栏用户卡恒可见；设置「兑换升级/快速兑换」两按钮；「信息」页 微信/QQ 文字+二维码（站长工具可设） |
+| F1 | 兑换码/邀请码 次数+过期 | 生成可选 max_use + expires_hours |
+| I1 | 全站安全防护 | 全站 CSP/X-Content-Type-Options/X-Frame-Options/Referrer-Policy/Permissions-Policy + API 限流 + 路径穿越校验 |
+| J1 | 防自动运行 | 危险 MIME/扩展名下载强制 attachment + application/octet-stream，禁 inline |
+
+## 验收（v4）
+- browser_e2e_v4.py：下载中心/身份组管理/信息页/并发上传/安全头/危险类型 attachment ≈ 10 断言

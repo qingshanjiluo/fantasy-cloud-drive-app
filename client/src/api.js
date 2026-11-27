@@ -76,6 +76,30 @@ export const api = {
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   },
 
+  // 下载记录（历史）
+  async downloads(limit = 100) {
+    return request('GET', `/api/downloads?limit=${limit}`, null, { raw: true }).then((r) => r.json());
+  },
+
+  // 身份组管理（站长）
+  manageRoles() {
+    return request('GET', '/api/roles/manage', null, { raw: true }).then((r) => r.json());
+  },
+  saveRole(body) {
+    return request('POST', '/api/roles/manage', body, { raw: true }).then((r) => r.json());
+  },
+  deleteRole(tier) {
+    return request('DELETE', `/api/roles/manage/${tier}`, null, { raw: true }).then((r) => r.json());
+  },
+
+  // 站点联系信息（公开读 + 站长写）
+  siteContact() {
+    return request('GET', '/api/site/contact', null, { raw: true }).then((r) => r.json());
+  },
+  saveSiteContact(body) {
+    return request('POST', '/api/site/contact', body, { raw: true }).then((r) => r.json());
+  },
+
   // 预览用直连 URL（图片/视频/PDF 可直接给 <img>/<video>，带 token 查询参数）
   inlineUrl: (id) => `${BASE}/api/files/${id}/download?inline=1&t=${encodeURIComponent(token.get())}`,
 

@@ -28,12 +28,19 @@ export function SitePanel() {
   const s = data?.settings || {};
 
   const genInvites = async () => {
-    const r = await api.post('/api/site/invites', { count: 5, max_use: 1 });
+    const count = Number(document.getElementById('inv-count')?.value || 5);
+    const maxUse = Number(document.getElementById('inv-use')?.value || 1);
+    const expH = Number(document.getElementById('inv-exp')?.value || 0);
+    const r = await api.post('/api/site/invites', { count, max_use: maxUse, expires_hours: expH });
     toast.ok(`已生成 ${r.codes.length} 个邀请码`);
     load();
   };
-  const genRedeems = async (tier) => {
-    const r = await api.post('/api/site/redeems', { count: 5, target_tier: tier, max_use: 1 });
+  const genRedeems = async () => {
+    const tier = Number(document.getElementById('redeem-tier')?.value || 3);
+    const count = Number(document.getElementById('redeem-count')?.value || 5);
+    const maxUse = Number(document.getElementById('redeem-use')?.value || 1);
+    const expH = Number(document.getElementById('redeem-exp')?.value || 0);
+    const r = await api.post('/api/site/redeems', { count, target_tier: tier, max_use: maxUse, expires_hours: expH });
     toast.ok(`已生成 ${r.codes.length} 个 lv${tier} 兑换码`);
     load();
   };
@@ -124,7 +131,12 @@ export function SitePanel() {
         <div className="card p-5">
           <div className="flex items-center justify-between">
             <h3 className="eyebrow">邀请码（注册）</h3>
-            <button className="btn btn-sm" onClick={genInvites}><Icon name="plus" size={11} />生成 5 个</button>
+            <button className="btn btn-sm" onClick={genInvites}><Icon name="plus" size={11} />生成</button>
+          </div>
+          <div className="mt-2 flex items-center gap-2 text-[11.5px]">
+            <span className="text-muted">数量</span><input id="inv-count" className="input w-[52px]" type="number" defaultValue={5} min={1} max={50} />
+            <span className="text-muted">次数</span><input id="inv-use" className="input w-[52px]" type="number" defaultValue={1} min={1} />
+            <span className="text-muted">过期(h)</span><input id="inv-exp" className="input w-[64px]" type="number" defaultValue={0} min={0} title="0=不过期" />
           </div>
           <div className="mt-3 max-h-[140px] overflow-auto">
             {data.invites.length === 0 && <p className="text-[11.5px] text-muted">暂无</p>}
@@ -140,12 +152,16 @@ export function SitePanel() {
         <div className="card p-5">
           <div className="flex items-center justify-between">
             <h3 className="eyebrow">兑换码（提权）</h3>
-            <div className="flex gap-1">
-              <select className="select w-[84px]" id="redeem-tier" defaultValue="3">
-                {roles.map((r) => <option key={r.tier} value={r.tier}>lv{r.tier}</option>)}
-              </select>
-              <button className="btn btn-sm" onClick={() => genRedeems(document.getElementById('redeem-tier').value)}><Icon name="plus" size={11} />生成</button>
-            </div>
+            <button className="btn btn-sm" onClick={genRedeems}><Icon name="plus" size={11} />生成</button>
+          </div>
+          <div className="mt-2 flex items-center gap-2 text-[11.5px]">
+            <span className="text-muted">目标组</span>
+            <select id="redeem-tier" className="select w-[72px]" defaultValue="3">
+              {roles.map((r) => <option key={r.tier} value={r.tier}>lv{r.tier}</option>)}
+            </select>
+            <span className="text-muted">数量</span><input id="redeem-count" className="input w-[52px]" type="number" defaultValue={5} min={1} max={50} />
+            <span className="text-muted">次数</span><input id="redeem-use" className="input w-[52px]" type="number" defaultValue={1} min={1} />
+            <span className="text-muted">过期(h)</span><input id="redeem-exp" className="input w-[64px]" type="number" defaultValue={0} min={0} title="0=不过期" />
           </div>
           <div className="mt-3 max-h-[140px] overflow-auto">
             {data.redeems.length === 0 && <p className="text-[11.5px] text-muted">暂无</p>}
@@ -205,6 +221,28 @@ export function SitePanel() {
               {a.body && <div className="text-[11.5px] text-muted">{a.body}</div>}
             </div>
           ))}
+        </div>
+      </section>
+
+      {/* 联系方式 */}
+      <section className="card p-5">
+        <h3 className="eyebrow">站长联系方式（信息页展示）</h3>
+        <div className="mt-3 grid grid-cols-2 gap-3">
+          <label><span className="text-[11px] text-muted">微信号</span><input className="input mt-1" id="c-wechat" placeholder="如 fcd_admin" /></label>
+          <label><span className="text-[11px] text-muted">QQ 号</span><input className="input mt-1" id="c-qq" placeholder="如 12345678" /></label>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button className="btn btn-sm" onClick={() => uploadBrand('site_wechat_qr')}>上传微信二维码</button>
+          <button className="btn btn-sm" onClick={() => uploadBrand('site_qq_qr')}>上传 QQ 二维码</button>
+          <button className="btn btn-primary btn-sm ml-auto" onClick={async () => {
+            try {
+              await api.saveSiteContact({
+                site_wechat: document.getElementById('c-wechat').value,
+                site_qq: document.getElementById('c-qq').value,
+              });
+              toast.ok('联系信息已保存');
+            } catch (e) { toast.err(e.message); }
+          }}>保存文字</button>
         </div>
       </section>
 

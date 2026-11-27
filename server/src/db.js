@@ -170,7 +170,29 @@ CREATE TABLE IF NOT EXISTS notifications (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, read, id DESC);
+CREATE TABLE IF NOT EXISTS downloads (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  file_id INTEGER,
+  name TEXT NOT NULL,
+  size INTEGER NOT NULL DEFAULT 0,
+  kind TEXT,
+  from_share INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY(user_id) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_dl_user ON downloads(user_id, id DESC);
 `);
+
+// 站点联系信息默认键（幂等补齐）
+const setDefaults = (k, v) => {
+  raw.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)').run(k, v);
+};
+setDefaults('site_wechat', '');        // 站长微信号（文字）
+setDefaults('site_wechat_qr', '');     // 微信二维码 URL（/branding/... 或外链）
+setDefaults('site_qq', '');           // QQ 号（文字）
+setDefaults('site_qq_qr', '');        // QQ 二维码 URL
+setDefaults('site_site_notice', '');   // 登录弹窗文案
 
 // 预置 lv0–lv10 十档身份组（缺档补齐，已有不覆盖）
 const TIERS = [
