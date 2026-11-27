@@ -95,7 +95,7 @@ export function RoleManagePanel({ me, roles = [] }) {
     if (!me?.is_admin) return;
     api.manageRoles().then((d) => setRows(d.items || [])).catch((e) => toast.err(e.message));
   };
-  useEffect(load, [me?.is_admin]);
+  useEffect(() => { load(); }, [me?.is_admin]);
 
   if (!me?.is_admin) return <div className="py-14 text-center text-[12px] text-muted">仅管理员可管理身份组</div>;
 
@@ -419,8 +419,8 @@ export function ActivityPanel() {
 export function SharesPanel() {
   const toast = useToast();
   const [rows, setRows] = useState([]);
-  const load = () => api.get('/api/shares').then((d) => setRows(d.items || [])).catch(() => {});
-  useEffect(load, []);
+  const load = () => { api.get('/api/shares').then((d) => setRows(d.items || [])).catch(() => {}); };
+  useEffect(() => { load(); }, []);
   const copy = (t) => { navigator.clipboard?.writeText(`${window.location.origin}/s/${t}`); toast.ok('链接已复制'); };
   const revoke = async (s) => { await api.del(`/api/shares/${s.id}`); toast.ok('已取消分享'); load(); };
   return (

@@ -1,5 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, fmtSize, token } from './api.js';
+import { api, fmtSize, fmtTime, token } from './api.js';
+
+/* 错误边界：单个视图渲染崩溃不拖垮整站（防黑屏） */
+class ViewBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { err: null, key: 0 }; }
+  static getDerivedStateFromError() { return { err: true }; }
+  componentDidCatch(e) { console.error('[view]', e); }
+  render() {
+    if (this.state.err) {
+      return (
+        <div className="py-16 text-center">
+          <div className="text-[13px]" style={{ color: 'var(--danger)' }}>此模块加载异常</div>
+          <button className="btn btn-primary mt-3" onClick={() => this.setState({ err: null, key: this.state.key + 1 })}>重新加载</button>
+        </div>
+      );
+    }
+    return <React.Fragment key={this.state.key}>{this.props.children}</React.Fragment>;
+  }
+}
 import { Icon, ToastProvider, ConfirmProvider, useToast, useConfirm, Menu } from './ui.jsx';
 import { Login } from './components/Login.jsx';
 import { FileList } from './components/FileList.jsx';
@@ -81,6 +99,7 @@ function Shell() {
   const anchorRef = useRef(null);
 
   const [treeOpen, setTreeOpen] = useState(false);
+  const [mobileNav, setMobileNav] = useState(false);
   const [preview, setPreview] = useState(null);
   const [uploads, setUploads] = useState([]);
   const [showUploads, setShowUploads] = useState(false);
@@ -481,13 +500,16 @@ function Shell() {
 
   return (
     <div className="flex min-h-screen bg-ivory">
-      <aside className="sticky top-0 hidden h-screen w-[248px] flex-none flex-col overflow-y-auto border-r border-hair bg-surface px-4 py-5 lg:flex">
-        <div className="flex items-center gap-2.5 px-2">
-          {user.logo ? <img src={user.logo} alt="" className="h-[18px] w-[18px]" /> : <span className="text-brass"><Icon name="logo" size={17} /></span>}
-          <div>
-            <div className="serif text-[15px] leading-none">幻想云盘</div>
-            <div className="eyebrow mt-1">Fantasy Cloud</div>
+      <aside className={`fixed left-0 top-0 z-[120] h-screen w-[260px] flex-none flex-col overflow-y-auto border-r border-hair bg-surface px-4 py-5 transition-transform lg:sticky lg:z-auto lg:w-[248px] lg:translate-x-0 ${mobileNav ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}>
+        <div className="flex items-center justify-between lg:justify-start">
+          <div className="flex items-center gap-2.5 px-2">
+            {user.logo ? <img src={user.logo} alt="" className="h-[18px] w-[18px]" /> : <span className="text-brass"><Icon name="logo" size={17} /></span>}
+            <div>
+              <div className="serif text-[15px] leading-none">幻想云盘</div>
+              <div className="eyebrow mt-1">Fantasy Cloud</div>
+            </div>
           </div>
+          <button className="btn btn-ghost btn-sm -mr-1 p-1 lg:hidden" aria-label="收起" onClick={() => setMobileNav(false)}><Icon name="close" size={14} /></button>
         </div>
 
         <button
@@ -512,6 +534,7 @@ function Shell() {
                 setParent(null);
                 setTypeFilter('all');
                 setQuery('');
+                setMobileNav(false);
               }}
             >
               <span className="nav-dot" />
@@ -544,7 +567,7 @@ function Shell() {
               key={n.id}
               className="nav-item"
               data-active={view === n.id}
-              onClick={() => setView(n.id)}
+              onClick={() => { setView(n.id); setMobileNav(false); }}
               disabled={!user.is_admin}
               style={{ opacity: !user.is_admin ? 0.4 : 1 }}
             >
@@ -561,7 +584,7 @@ function Shell() {
               key={n.id}
               className="nav-item"
               data-active={view === n.id}
-              onClick={() => setView(n.id)}
+              onClick={() => { setView(n.id); setMobileNav(false); }}
             >
               <span className="nav-dot" />
               <Icon name={n.icon} size={14} />
@@ -608,14 +631,16 @@ function Shell() {
       </aside>
 
       <main className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 border-b border-hair bg-ivory/90 px-6 py-3 backdrop-blur">
+        {mobileNav && <div className="fixed inset-0 z-[119] bg-black/30 lg:hidden" onClick={() => setMobileNav(false)} />}
+        <header className="sticky top-0 z-20 border-b border-hair bg-ivory/90 px-4 py-3 backdrop-blur sm:px-6">
           {announce && (
             <div className="mb-2.5 flex items-center justify-between border px-3 py-2 text-[12px]" style={{ borderColor: 'var(--brass)', background: 'var(--brass-tint)' }}>
               <span><Icon name="activity" size={12} className="mr-1.5" />{announce.title}{announce.body ? ` · ${announce.body}` : ''}</span>
               <button className="btn btn-ghost btn-sm !p-0.5" onClick={() => setAnnounce(null)}><Icon name="close" size={11} /></button>
             </div>
           )}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
+            <button className="btn btn-ghost btn-sm -ml-1 p-1 lg:hidden" aria-label="导航" onClick={() => setMobileNav(true)}><Icon name="list" size={16} /></button>
             <div className="relative max-w-[420px] flex-1">
               <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted"><Icon name="search" size={14} /></span>
               <input
@@ -654,7 +679,8 @@ function Shell() {
           </div>
         </header>
 
-        <div className="flex-1 px-6 py-5">
+        <div className="flex-1 px-4 py-5 sm:px-6 sm:py-5">
+          <ViewBoundary>
           {view === 'notifs' && (
             <div className="max-w-[640px] space-y-4">
               <div className="flex items-center justify-between">
@@ -793,6 +819,7 @@ function Shell() {
           {view === 'center' && <DownloadCenter downloads={downloads} uploads={uploads} conc={conc} setConc={setConc} onRefresh={() => api.downloads(100).then((d) => setDownloads(d.items || [])).catch(() => {})} />}
           {view === 'info' && <InfoPanel contact={contact} onSent={() => loadNotifs()} />}
           {view === 'settings' && <SettingsPanel me={user} roles={roles} onUserChange={setUser} theme={theme} setTheme={setTheme} />}
+          </ViewBoundary>
         </div>
       </main>
 
