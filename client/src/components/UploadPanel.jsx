@@ -38,9 +38,16 @@ export function UploadPanel({ uploads, onCancel, onRetry, onClose }) {
               />
             </div>
             <div className="mt-1 flex items-center justify-between">
-              <span className="mono text-[10px] text-muted">{fmtSize(u.size)}</span>
+              <span className="mono text-[10px] text-muted">
+                {fmtSize(u.size)}
+                {u.chunked && u.speed > 0 ? ` · ${(u.speed / 1024 / 1024).toFixed(1)} MB/s · 分片 ${u.part}/${u.parts}` : u.chunked ? ` · 分片 ${u.part || 0}/${u.parts}` : ''}
+              </span>
               <div className="flex gap-1">
-                {u.status === 'error' && <button className="btn btn-ghost btn-sm" onClick={() => onRetry(u)}>重试</button>}
+                {u.status === 'error' && (u.uid ? (
+                  <button className="btn btn-ghost btn-sm" onClick={() => onRetry(u)}>断点续传</button>
+                ) : (
+                  <button className="btn btn-ghost btn-sm" onClick={() => onRetry(u)}>重试</button>
+                ))}
                 {u.status === 'uploading' && <button className="btn btn-ghost btn-sm" onClick={() => onCancel(u)}>取消</button>}
                 {u.error && <span className="text-[10px]" style={{ color: 'var(--danger)' }}>{u.error}</span>}
               </div>

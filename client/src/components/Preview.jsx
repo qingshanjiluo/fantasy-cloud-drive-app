@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '../ui.jsx';
 import { api, fmtSize, fmtTime, token } from '../api.js';
 
-export function Preview({ item, items, onClose, onNavigate, onShare, onDownload }) {
+export function Preview({ item, items, onClose, onNavigate, onShare, onDownload, onHost }) {
   const [text, setText] = useState('');
   const [loadingText, setLoadingText] = useState(false);
   const boxRef = useRef(null);
@@ -58,6 +58,9 @@ export function Preview({ item, items, onClose, onNavigate, onShare, onDownload 
           <div className="flex flex-none items-center gap-1">
             <button className="btn btn-ghost btn-sm" title="上一项" onClick={() => onNavigate(-1)}>←</button>
             <button className="btn btn-ghost btn-sm" title="下一项" onClick={() => onNavigate(1)}>→</button>
+            {item.kind === 'image' && item.image_token && (
+              <button className="btn btn-sm" onClick={() => onHost?.(item)}><Icon name="share" size={12} />复制图床</button>
+            )}
             <button className="btn btn-sm" onClick={() => onShare(item)}><Icon name="share" size={12} />分享</button>
             <button className="btn btn-sm" onClick={() => onDownload(item)}><Icon name="download" size={12} />下载</button>
             <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="关闭"><Icon name="close" size={14} /></button>

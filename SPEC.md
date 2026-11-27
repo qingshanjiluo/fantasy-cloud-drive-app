@@ -1,93 +1,65 @@
-# 幻想云盘 · 重构规格（轻奢版 v2）
+# 幻想云盘 v3 · 需求清单（操作者提出，2026-11-27）
 
-## 一、设计语言（Light Luxury / 轻奢）
-| Token | 值 | 用途 |
+## A. 上传完善
+| # | 需求 | 实现 |
 |---|---|---|
-| `--ivory` | `#F7F4EF` | 页面底色（象牙白） |
-| `--surface` | `#FFFFFF` | 卡片/面板 |
-| `--ink` | `#1C1B19` | 主文字 |
-| `--muted` | `#8A857C` | 次级文字 |
-| `--hair` | `rgba(28,27,25,0.10)` | 1px 分隔线 |
-| `--brass` | `#B08D57` | 唯一强调色（黄铜） |
-| `--brass-deep` | `#8C6B3F` | 按压态/深色文字 |
-| `--danger` | `#A8443A` | 危险操作（赭红，非纯红） |
-| Display 字体 | `"Noto Serif SC", "Songti SC", Georgia, serif` | 标题、品牌 |
-| Body 字体 | `"Inter", "PingFang SC", "Microsoft YaHei", system-ui` | 正文 |
-| Mono | `ui-monospace, "SF Mono", Consolas` | 数值、文件名、代码 |
-| 圆角 | 2px（近直角，克制） | 全局 |
-| 阴影 | `0 1px 2px rgba(28,27,25,.04), 0 8px 24px -16px rgba(28,27,25,.18)` | 浮层 |
-| 动效 | 120–200ms ease-out；卡片 hover 上浮 2px；图片 hover 放大 1.02 | 统一节奏 |
+| A1 | 文件夹整体上传保留结构 | 已有 `paths[]` + `ensureFolderPath`；v3 增强：文件夹拖入按 10MB 分片走断点通道 |
+| A2 | 大文件分片 + 断点续传 | `POST /api/upload/init`（uid 生成，记录 size/mime/分片总数）→ `POST /api/upload/part`（10MB 分片，序号幂等，可乱序）→ `POST /api/upload/complete`（顺序拼接、size 校验、入库）；`GET /api/upload/status` 拉已收分片清单；网络断后重进自动从断点续传；分片落盘 `storage/parts/<uid>/` |
+| A3 | 上传速度/进度实时 | 小窗逐片上报速度（B/s→MB/s）、ETA、暂停/继续/取消；XHR 逐分片 |
+| A4 | 上传慢/易断（现状） | 现状 = multer 内存一次性整包（大文件 2GB 内存 + 单请求 30 分钟超时易断）；v3 改分片磁盘直写 + 每片独立短请求 → 根治 |
+| A5 | 上传/下载显示：独立页 + 悬浮小窗 | 任务中心页（全部任务、速度、历史）+ 右下角悬浮小窗（当前任务，可收起） |
 
-规则：单一强调色、单一按钮体系、发丝线分隔、大量留白、字号层级 5 级（28/16/14/12/11）、全站左缘对齐。
-
-## 二、功能矩阵（26 项）
-| # | 功能 | 说明 |
+## B. 文件管理
+| # | 需求 | 实现 |
 |---|---|---|
-| 1 | 点击上传 | 选择文件/多选 |
-| 2 | 拖拽上传 | 全屏拖拽层 + 放置即传 |
-| 3 | 文件夹拖入上传 | 保留相对路径，自动建目录 |
-| 4 | 上传队列 | 单文件进度 / 总进度 / 失败重试 / 取消 |
-| 5 | 文件夹 | 新建 / 重命名 / 删除（级联） |
-| 6 | 面包屑导航 | 根 › 目录 › 子目录 |
-| 7 | 移动 | 移动到指定目录（含根） |
-| 8 | 多选 | 单击、Shift 区间、全选、框选 |
-| 9 | 批量操作 | 删除 / 移动 / 收藏 / 下载 ZIP |
-| 10 | 列表 / 网格双视图 | 偏好持久化 |
-| 11 | 预览 | 图片 / 视频 / 音频 / PDF / 文本 / 代码 / 未知 |
-| 12 | 预览翻页 | ← → 键切换，Esc 关闭 |
-| 13 | 搜索 | 文件名，防抖 250ms |
-| 14 | 排序 | 名称/大小/时间/类型 × 升降序 |
-| 15 | 类型筛选 | 图片/文档/视频/音频/其他 |
-| 16 | 收藏 | 星标 + 收藏视图 |
-| 17 | 回收站 | 软删除 / 还原 / 彻底删除 / 清空 |
-| 18 | 分享链接 | Token + 可选有效期 + 可选密码 + 公开页 |
-| 19 | 短存区 TTL | 1h/1d/7d/30d + 到期列 + 续期 |
-| 20 | 存储仪表 | 已用/配额、文件数、类型分布 |
-| 21 | 用户管理 | 管理员：新建/禁用/重置密码/删除/角色 |
-| 22 | 个人设置 | 改密码、改昵称 |
-| 23 | 活动日志 | 最近 50 条操作 |
-| 24 | 键盘快捷键 | `/` 搜索、Ctrl+A 全选、Del 删除、Esc 关闭、Enter 预览 |
-| 25 | 主题切换 | 象牙白 / 墨夜（同结构换 token） |
-| 26 | 通知 | Toast + 危险操作二次确认 |
+| B1 | 多选复制 | `POST /api/files/copy {ids, target_parent}`（深拷贝目录，新 stored_name） |
+| B2 | 多选移动 | 已有 batch move；v3 增强防环 |
+| B3 | 多选打包下载 | 已有 /api/zip?ids=；v3 支持整树（parent 递归 + 相对路径） |
+| B4 | 多选分享 | 批量建 share（循环）或整目录一条分享 |
+| B5 | 收藏置顶 | starred 在列表排序第一（is_folder DESC, starred DESC, …）；侧栏「收藏」视图置顶 |
+| B6 | 文件夹创建管理完善 | 已有；v3：文件树（侧栏抽屉，整棵树折叠/展开/搜索/右键新建/重命名/删除） |
 
-## 三、接口（REST）
-```text
-POST   /api/auth/login            {email,password}
-GET    /api/auth/me
-PATCH  /api/auth/profile          {display_name?,password?,old_password?}
-GET    /api/stats                 配额/用量/类型分布/回收站数
-GET    /api/files                 ?parent&zone&q&sort&dir&type&starred&trash&page&limit
-POST   /api/files                 multipart: files[], zone, ttl, parent_id, paths[]
-PATCH  /api/files/:id             {name?,parent_id?,starred?,extend_ttl?}
-DELETE /api/files/:id             ?hard=1
-POST   /api/files/batch           {ids[], op:delete|restore|purge|move|star|unstar, parent_id?}
-GET    /api/files/:id/download    ?inline=1
-GET    /api/zip                   ?ids=&parent=
-POST   /api/folders               {name,parent_id,zone,ttl}
-GET    /api/folders/tree
-POST   /api/shares                {target_id,expires_hours?,password?}
-GET    /api/shares
-DELETE /api/shares/:id
-GET    /api/public/:token         分享元信息（无需登录）
-GET    /api/public/:token/download?file=
-GET    /api/activity
-GET    /api/users                 管理员
-POST   /api/users
-PATCH  /api/users/:id
-DELETE /api/users/:id
-GET    /api/health
-```
+## C. 预览
+| # | 需求 | 实现 |
+|---|---|---|
+| C1 | 预览范围扩 | 图片/视频/音频/PDF/文本/代码/Markdown/JSON/CSV/ZIP 内容清单（浏览器解 ZIP 列条目）/Office（提示下载）；大图懒加载 |
 
-## 四、数据库变更
-```sql
-files  + parent_id INTEGER, mime TEXT, starred INTEGER DEFAULT 0,
-         deleted_at TEXT, kind TEXT, rel_path TEXT
-users  + display_name TEXT, disabled INTEGER DEFAULT 0, quota_bytes INTEGER
-新表    shares(id, token, user_id, target_id, is_folder, password_hash, expires_at, created_at)
-        activity(id, user_id, action, target, meta, created_at)
-```
+## D. 自我增强
+| # | 需求 | 实现 |
+|---|---|---|
+| D1 | 公网文件链接直接存入 | `POST /api/import {url, name, parent_id}` → 服务端抓取（10 分钟上限、500MB 上限）走入库；外链失败提示原因 |
+| D2 | 图床 | 上传图片 → 生成公网直链 `https://zzhx.cc.cd/d/<token>?t=<key>`（token 随图片，key 按用户组防盗链强度）；选中图片 → 复制菜单：`<img>` / Markdown `![]()` / 纯链接 / 带宽高的 HTML / 自定义尺寸 |
 
-## 五、验收
-- `api_e2e.py`：30+ 断言覆盖全部接口
-- `browser_e2e.py`：Playwright 真浏览器，登录→建目录→上传→预览→多选→移动→收藏→分享→回收站→用户管理
-- 1440 / 1024 / 390 三档截图核对
+## E. 身份组体系
+| # | 需求 | 实现 |
+|---|---|---|
+| E1 | 细分权限 | 权限矩阵按组：存储配额 / 短存权限（TTL 上限）/ 单文件上限 / 并发上传 / 上传限速 / 下载限速 / 图床个数 / 分享个数 / 是否可管理用户 / 是否可看活动 |
+| E2 | 预制 lv0–lv10 十档 | `roles` 表 11 档（lv0 访客 1GB / lv1 5GB / lv2 10GB / … / lv10 不限），users.tier 引用；组参数 JSON 存矩阵 |
+| E3 | 兑换码提权 | 站长生成兑换码（绑定目标 tier、有效期、可用次数）→ 用户在设置页兑换 → tier 升级 |
+
+## F. 站长工具
+| # | 需求 | 实现 |
+|---|---|---|
+| F1 | 注册开关 | settings 表：register_open(bool) + register_invite_only(bool) + 邀请码 `invites` 表（码、创建者、可用次数、过期） |
+| F2 | 新注册审核 | register_review(bool)：开则新账号 pending 状态，站长审批后激活 |
+| F3 | 默认身份组 | register_default_tier（数字） |
+| F4 | 静默清除 | cleanup_inactive_days：N 天未登录自动停用（disabled=1，保留数据；可配天数 0=关闭） |
+| F5 | 开始页/登录布局 | login_layout：center / split（左半图）；login_image、logo 上传（静态文件 storage/branding） |
+| F6 | 外观 | theme_default / radius(px) / 透明度 / 背景图 / 圆角 |
+| F7 | 公告栏 | announcements 表（标题/正文/生效至），侧栏常驻 + 顶栏横幅 |
+| F8 | 通知 | notifications（用户级：系统通知/审核结果/配额告警），侧栏铃铛 + 未读点 |
+| F9 | 弹窗 | modal_notice（登录成功后弹一次） |
+| F10 | 邀请码生成 | 站长批量生成（数量/次数/有效期） |
+| F11 | 兑换码生成 | 站长批量（目标 tier/数量/有效期） |
+
+## G. 分享结构一致
+| # | 需求 | 实现 |
+|---|---|---|
+| G1 | 目录分享打开后文件名/结构与站内一致 | 公开页 `/s/:token` 渲染目录树（同站内列表样式，可进子目录下载，保留相对路径；文件直链 `?path=`） |
+
+## H. 部署/运维（保持）
+- gu systemd、nginx、LE 证书、cloudflared 备用、E2E 脚本全绿
+
+## 验收
+- api_e2e_v3.py：分片（断点）、复制、图床、URL 导入、邀请码/兑换码/注册/审核/静默、角色矩阵、公告通知 ≈ 50 断言
+- browser_e2e_v3.py：大文件断点（模拟中断续传）、图床复制、URL 导入、文件树、站长工具、公开目录分享页 ≈ 16 断言

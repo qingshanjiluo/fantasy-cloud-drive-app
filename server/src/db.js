@@ -82,6 +82,117 @@ CREATE INDEX IF NOT EXISTS idx_files_name ON files(user_id, original_name);
 CREATE INDEX IF NOT EXISTS idx_files_star ON files(user_id, starred);
 `);
 
+// ---------- v3：身份组 / 站长 / 上传任务 / 图床 / 公告通知 ----------
+addColumn('users', 'tier', 'INTEGER DEFAULT 0');        // 身份组等级 0..10
+addColumn('users', 'status', "TEXT DEFAULT 'active'");  // active | pending | deactivated
+addColumn('users', 'last_login_at', 'TEXT');
+raw.exec(`
+CREATE TABLE IF NOT EXISTS roles (
+  tier INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  quota_bytes INTEGER NOT NULL,
+  short_zone INTEGER NOT NULL DEFAULT 1,
+  short_max_ttl INTEGER NOT NULL DEFAULT 1,      -- 天
+  max_file_bytes INTEGER NOT NULL,
+  upload_speed INTEGER NOT NULL,                -- KB/s，0=不限
+  download_speed INTEGER NOT NULL,
+  image_host INTEGER NOT NULL,                  -- 图床配额（个），0=禁用
+  share_limit INTEGER NOT NULL,
+  can_manage INTEGER NOT NULL DEFAULT 0,
+  can_activity INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+CREATE TABLE IF NOT EXISTS invites (
+  code TEXT PRIMARY KEY,
+  created_by INTEGER,
+  max_use INTEGER NOT NULL DEFAULT 1,
+  used INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS redeem_codes (
+  code TEXT PRIMARY KEY,
+  target_tier INTEGER NOT NULL,
+  max_use INTEGER NOT NULL DEFAULT 1,
+  used INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS uploads (
+  uid TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  mime TEXT,
+  total INTEGER NOT NULL,
+  part_size INTEGER NOT NULL,
+  parent_id INTEGER,
+  zone TEXT NOT NULL DEFAULT 'long',
+  ttl TEXT,
+  received INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY(user_id) REFERENCES users(id)
+);
+CREATE TABLE IF NOT EXISTS upload_parts (
+  uid TEXT NOT NULL,
+  num INTEGER NOT NULL,
+  bytes INTEGER NOT NULL,
+  PRIMARY KEY(uid, num)
+);
+CREATE INDEX IF NOT EXISTS idx_upload_parts_uid ON upload_parts(uid);
+CREATE TABLE IF NOT EXISTS images (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  file_id INTEGER NOT NULL,
+  token TEXT UNIQUE NOT NULL,
+  width INTEGER,
+  height INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY(user_id) REFERENCES users(id)
+);
+CREATE TABLE IF NOT EXISTS announcements (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  body TEXT,
+  active_until TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT,
+  read INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, read, id DESC);
+`);
+
+// 预置 lv0–lv10 十档身份组（缺档补齐，已有不覆盖）
+const TIERS = [
+  { tier: 0,  name: '访客',     quota: 1,     short: 1, ttl: 1,  maxf: 100,  up: 0, dl: 0, img: 0, share: 1,  admin: 0, act: 1 },
+  { tier: 1,  name: '新人',     quota: 5,     short: 1, ttl: 7,  maxf: 500,  up: 0, dl: 0, img: 5, share: 3,  admin: 0, act: 1 },
+  { tier: 2,  name: '成员',     quota: 20,    short: 1, ttl: 30, maxf: 1024, up: 0, dl: 0, img: 20, share: 10, admin: 0, act: 1 },
+  { tier: 3,  name: '进阶',     quota: 100,   short: 1, ttl: 30, maxf: 4096, up: 0, dl: 0, img: 100, share: 30, admin: 0, act: 1 },
+  { tier: 4,  name: '资深',     quota: 500,   short: 1, ttl: 30, maxf: 10240, up: 0, dl: 0, img: 500, share: 100, admin: 0, act: 1 },
+  { tier: 5,  name: '专家',     quota: 1024,  short: 1, ttl: 30, maxf: 20480, up: 512, dl: 512, img: 1000, share: 300, admin: 0, act: 1 },
+  { tier: 6,  name: '大师',     quota: 4096,  short: 1, ttl: 30, maxf: 51200, up: 1024, dl: 1024, img: -1, share: -1, admin: 0, act: 1 },
+  { tier: 7,  name: '宗师',     quota: 10240, short: 1, ttl: 30, maxf: 102400, up: 2048, dl: 2048, img: -1, share: -1, admin: 0, act: 1 },
+  { tier: 8,  name: '尊者',     quota: 51200, short: 1, ttl: 30, maxf: 204800, up: 4096, dl: 4096, img: -1, share: -1, admin: 1, act: 1 },
+  { tier: 9,  name: '圣者',     quota: 102400, short: 1, ttl: 30, maxf: 0, up: 8192, dl: 8192, img: -1, share: -1, admin: 1, act: 1 },
+  { tier: 10, name: '至尊',     quota: 0,     short: 1, ttl: 30, maxf: 0, up: 0, dl: 0, img: -1, share: -1, admin: 1, act: 1 },
+];
+const insRole = raw.prepare(
+  'INSERT OR IGNORE INTO roles (tier, name, quota_bytes, short_zone, short_max_ttl, max_file_bytes, upload_speed, download_speed, image_host, share_limit, can_manage, can_activity) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)'
+);
+for (const t of TIERS) {
+  insRole.run(t.tier, t.name, t.quota * 1073741824, t.short, t.ttl, t.maxf * 1048576, t.up * 1024, t.dl * 1024, t.img, t.share, t.admin, t.act);
+}
+
 export default {
   prepare(sql) {
     return raw.prepare(sql);

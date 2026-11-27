@@ -13,15 +13,24 @@ import { startCleanup, lazilyPurgeUser } from './cleanup.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8000);
 const STORAGE_DIR = process.env.STORAGE_DIR || path.resolve(process.cwd(), '..', 'storage');
+const PARTS_DIR = path.join(STORAGE_DIR, 'parts');
 const DEFAULT_QUOTA = Number(process.env.QUOTA_GB || 20) * 1024 * 1024 * 1024;
 const TRASH_DAYS = Number(process.env.TRASH_DAYS || 30);
 fs.mkdirSync(STORAGE_DIR, { recursive: true });
+fs.mkdirSync(PARTS_DIR, { recursive: true });
 
 // ---------- 小工具 ----------
 const normEmail = (v) => String(v || '').trim().toLowerCase();
 const nowIso = () => new Date().toISOString().replace('T', ' ').slice(0, 19);
 const safeName = (n) => String(n || 'file').replace(/[\\/<>:"|?*\x00-\x1f]/g, '_').slice(0, 200) || 'file';
 const like = (s) => `%${String(s).replace(/[%_]/g, (m) => '\\' + m)}%`;
+function fmtBytes(n) {
+  if (!n || n < 0) return '不限';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0; let v = Number(n);
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i += 1; }
+  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${u[i]}`;
+}
 
 const MIME_KIND = [
   [/^image\//, 'image'],
@@ -55,22 +64,44 @@ function logActivity(userId, action, target, meta) {
 }
 
 function userQuota(user) {
-  if (user.quota_bytes) return Number(user.quota_bytes);
-  return DEFAULT_QUOTA;
+  // 优先级：用户级配额 > 组配额；0 表示不限
+  const role = roleOf(user);
+  const explicit = user.quota_bytes;
+  const fromRole = role ? role.quota_bytes : 0;
+  if (explicit) return Number(explicit);
+  if (fromRole > 0) return fromRole;
+  // 全 0 = 不限
+  return Number.MAX_SAFE_INTEGER;
 }
 function usedBytes(userId) {
   const r = db.prepare('SELECT COALESCE(SUM(size),0) s FROM files WHERE user_id=? AND is_folder=0 AND deleted_at IS NULL').get(userId);
   return Number(r?.s || 0);
 }
 
-// ---------- 管理员引导（幂等） ----------
+// ---------- v3：身份组 / 站点配置 ----------
+function roleOf(user) {
+  const tier = Number(user?.tier ?? 0);
+  return db.prepare('SELECT * FROM roles WHERE tier=?').get(tier) || null;
+}
+function setting(key, dflt) {
+  const r = db.prepare('SELECT value FROM settings WHERE key=?').get(key);
+  return r?.value === undefined || r.value === '' ? dflt : r.value;
+}
+function setSetting(key, value) {
+  db.prepare('INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(value));
+}
+function notify(userId, kind, title, body) {
+  try { db.prepare('INSERT INTO notifications (user_id, kind, title, body) VALUES (?,?,?,?)').run(userId, kind, title, body || null); } catch { /* ignore */ }
+}
+
+// ---------- 管理员引导（幂等）：管理员 = lv10 ----------
 function bootstrapAdmin() {
   const email = normEmail(process.env.ADMIN_EMAIL || 'admin@fcd.local');
   const password = process.env.ADMIN_PASSWORD || 'Fcd@FirstRun-2026';
   const existing = db.prepare('SELECT * FROM users WHERE lower(email)=?').get(email);
   if (!existing) {
-    db.prepare('INSERT INTO users (email, password_hash, is_admin, display_name, quota_bytes) VALUES (?,?,1,?,?)').run(
-      email, bcrypt.hashSync(password, 10), '管理员', DEFAULT_QUOTA
+    db.prepare('INSERT INTO users (email, password_hash, is_admin, display_name, quota_bytes, tier, status) VALUES (?,?,1,?,NULL,10,?)').run(
+      email, bcrypt.hashSync(password, 10), '管理员', 'active'
     );
     console.log(`[boot] 已初始化超级管理员 ${email}`);
     return;
@@ -80,6 +111,7 @@ function bootstrapAdmin() {
     db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(bcrypt.hashSync(password, 10), existing.id);
     console.log('[boot] 已按 ADMIN_PASSWORD 重置管理员密码');
   }
+  if (existing.tier !== 10) db.prepare("UPDATE users SET tier=10, status='active', is_admin=1 WHERE id=?").run(existing.id);
 }
 bootstrapAdmin();
 
@@ -102,16 +134,26 @@ if (CORS_ORIGIN) {
 }
 app.use(express.json({ type: ['application/json', 'text/plain'], limit: '2mb' }));
 
-// 统一鉴权 + 禁用校验
+// 统一鉴权 + 状态校验（disabled / pending）
 const auth = (req, res, next) => requireAuth(req, res, () => {
-  const u = db.prepare('SELECT id, disabled FROM users WHERE id=?').get(req.user.sub);
+  const u = db.prepare('SELECT id, disabled, status FROM users WHERE id=?').get(req.user.sub);
   if (!u) return res.status(401).json({ error: '账号不存在' });
-  if (u.disabled) return res.status(403).json({ error: '账号已停用' });
+  if (u.disabled || u.status === 'deactivated') return res.status(403).json({ error: '账号已停用' });
+  if (u.status === 'pending') return res.status(403).json({ error: '账号待审核，请等待管理员审批' });
   next();
 });
 const admin = (req, res, next) => auth(req, res, () => requireAdmin(req, res, next));
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+function userBrief(u) {
+  const role = roleOf(u);
+  return {
+    id: u.id, email: u.email, display_name: u.display_name, is_admin: !!u.is_admin,
+    tier: Number(u.tier ?? 0), role_name: role?.name || '访客', status: u.status || 'active',
+    quota_bytes: userQuota(u),
+  };
+}
 
 // ---------- 鉴权 ----------
 app.post('/api/auth/login', wrap((req, res) => {
@@ -120,21 +162,58 @@ app.post('/api/auth/login', wrap((req, res) => {
   if (!user || !bcrypt.compareSync(String(password || ''), user.password_hash)) {
     return res.status(401).json({ error: '账号或密码错误' });
   }
-  if (user.disabled) return res.status(403).json({ error: '账号已停用，请联系管理员' });
+  if (user.disabled || user.status === 'deactivated') return res.status(403).json({ error: '账号已停用，请联系管理员' });
+  if (user.status === 'pending') return res.status(403).json({ error: '账号待审核，请等待管理员审批' });
+  db.prepare("UPDATE users SET last_login_at=? WHERE id=?").run(nowIso(), user.id);
   logActivity(user.id, 'login', user.email);
-  res.json({
-    token: signToken(user),
-    user: { id: user.id, email: user.email, display_name: user.display_name, is_admin: !!user.is_admin, quota_bytes: userQuota(user) },
-  });
+  res.json({ token: signToken(user), user: userBrief(user), pending: user.status === 'pending' });
+}));
+
+// 注册通道（由站长开关控制；邀请码模式 / 开放模式）
+app.post('/api/auth/register', wrap((req, res) => {
+  const open = setting('register_open', '1') === '1';
+  if (!open) return res.status(403).json({ error: '注册通道已关闭' });
+  const { email, password, invite, display_name } = req.body || {};
+  const mail = normEmail(email);
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail)) return res.status(400).json({ error: '邮箱格式不正确' });
+  if (!password || String(password).length < 6) return res.status(400).json({ error: '密码至少 6 位' });
+  if (setting('register_invite', '0') === '1') {
+    const inv = db.prepare('SELECT * FROM invites WHERE code=?').get(String(invite || '').trim());
+    if (!inv || inv.used >= inv.max_use || (inv.expires_at && new Date(inv.expires_at.replace(' ', 'T') + 'Z') < new Date())) {
+      return res.status(403).json({ error: '邀请码无效或已用尽' });
+    }
+    db.prepare('UPDATE invites SET used=used+1 WHERE code=?').run(inv.code);
+  }
+  if (db.prepare('SELECT id FROM users WHERE lower(email)=?').get(mail)) return res.status(409).json({ error: '该邮箱已注册' });
+  const review = setting('register_review', '0') === '1';
+  const status = review ? 'pending' : 'active';
+  const tier = Number(setting('register_tier', '1'));
+  const r = db.prepare('INSERT INTO users (email, password_hash, display_name, tier, status) VALUES (?,?,?,?,?)').run(
+    mail, bcrypt.hashSync(String(password), 10), display_name ? String(display_name).slice(0, 40) : null, tier, status
+  );
+  const u = db.prepare('SELECT * FROM users WHERE id=?').get(Number(r.lastInsertRowid));
+  notify(u.id, 'system', review ? '注册已提交' : '注册成功', review ? '等待管理员审核后开通' : '欢迎使用幻想云盘');
+  logActivity(u.id, 'register', mail);
+  res.json({ user: userBrief(u), pending: review });
 }));
 
 app.get('/api/auth/me', auth, wrap((req, res) => {
-  const u = db.prepare('SELECT id, email, display_name, is_admin, quota_bytes, created_at FROM users WHERE id=?').get(req.user.sub);
-  res.json({ user: { ...u, is_admin: !!u.is_admin, quota_bytes: userQuota(u) } });
+  const u = db.prepare('SELECT * FROM users WHERE id=?').get(req.user.sub);
+  const role = roleOf(u);
+  res.json({
+    user: { ...userBrief(u), created_at: u.created_at, role },
+    pending: u.status === 'pending',
+  });
 }));
 
+// 身份组目录（公开只读，供前端展示权限矩阵）
+app.get('/api/roles', (req, res) => {
+  const rows = db.prepare('SELECT * FROM roles ORDER BY tier').all();
+  res.json({ items: rows });
+});
+
 app.patch('/api/auth/profile', auth, wrap((req, res) => {
-  const { display_name, password, old_password } = req.body || {};
+  const { display_name, password, old_password, redeem } = req.body || {};
   const me = db.prepare('SELECT * FROM users WHERE id=?').get(req.user.sub);
   if (password) {
     if (!bcrypt.compareSync(String(old_password || ''), me.password_hash)) {
@@ -147,9 +226,39 @@ app.patch('/api/auth/profile', auth, wrap((req, res) => {
   if (display_name !== undefined) {
     db.prepare('UPDATE users SET display_name=? WHERE id=?').run(String(display_name).slice(0, 40), me.id);
   }
-  const u = db.prepare('SELECT id, email, display_name, is_admin, quota_bytes FROM users WHERE id=?').get(me.id);
-  res.json({ user: { ...u, is_admin: !!u.is_admin, quota_bytes: userQuota(u) } });
+  let redeemResult = null;
+  if (redeem) {
+    const code = db.prepare('SELECT * FROM redeem_codes WHERE code=?').get(String(redeem).trim().toUpperCase());
+    if (!code) return res.status(400).json({ error: '兑换码不存在' });
+    if (code.used >= code.max_use) return res.status(400).json({ error: '兑换码已用完' });
+    if (code.expires_at && new Date(code.expires_at.replace(' ', 'T') + 'Z') < new Date()) return res.status(410).json({ error: '兑换码已过期' });
+    db.prepare('UPDATE redeem_codes SET used=used+1 WHERE code=?').run(code.code);
+    db.prepare('UPDATE users SET tier=? WHERE id=?').run(code.target_tier, me.id);
+    const role = db.prepare('SELECT name FROM roles WHERE tier=?').get(code.target_tier);
+    notify(me.id, 'system', `已升至 ${role?.name || 'lv' + code.target_tier}`, `兑换码 ${code.code} 生效`);
+    redeemResult = { tier: code.target_tier, role: role?.name };
+  }
+  const u = db.prepare('SELECT * FROM users WHERE id=?').get(me.id);
+  res.json({ user: userBrief(u), redeem: redeemResult });
 }));
+
+// ---------- 兑换 / 通知 / 公告（用户侧） ----------
+app.get('/api/notifications', auth, wrap((req, res) => {
+  const rows = db.prepare('SELECT id, kind, title, body, read, created_at FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 50').all(req.user.sub);
+  const unread = db.prepare('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND read=0').get(req.user.sub).c;
+  res.json({ items: rows, unread });
+}));
+app.post('/api/notifications/read', auth, wrap((req, res) => {
+  db.prepare('UPDATE notifications SET read=1 WHERE user_id=? AND read=0').run(req.user.sub);
+  res.json({ ok: true });
+}));
+
+app.get('/api/announcements', (req, res) => {
+  const rows = db.prepare(
+    "SELECT id, title, body, active_until FROM announcements WHERE (active_until IS NULL OR active_until > datetime('now')) ORDER BY id DESC LIMIT 10"
+  ).all();
+  res.json({ items: rows });
+});
 
 // ---------- 统计 ----------
 app.get('/api/stats', auth, wrap((req, res) => {
@@ -163,13 +272,154 @@ app.get('/api/stats', auth, wrap((req, res) => {
   const byKind = db.prepare(
     "SELECT COALESCE(kind,'other') k, COUNT(*) c, COALESCE(SUM(size),0) s FROM files WHERE user_id=? AND is_folder=0 AND deleted_at IS NULL GROUP BY k"
   ).all(uid);
-  const me = db.prepare('SELECT quota_bytes FROM users WHERE id=?').get(uid);
-  const quota = userQuota(me);
+  const me = db.prepare('SELECT * FROM users WHERE id=?').get(uid);
+  const quotaRaw = userQuota(me);
+  const quota = quotaRaw === Number.MAX_SAFE_INTEGER ? 0 : quotaRaw;
   res.json({
     files: files.c, folders: folders.c, bytes: files.s, quota,
     used_pct: quota ? Math.min(100, Math.round((files.s / quota) * 1000) / 10) : 0,
     trash: trash.c, trash_bytes: trash.s, starred: starred.c, by_kind: byKind,
   });
+}));
+
+// ---------- 分片断点续传 ----------
+const CHUNKED = multer({
+  storage: multer.diskStorage({
+    destination: (req, _file, cb) => {
+      const dir = path.join(PARTS_DIR, req.query.uid || 'anon');
+      fs.mkdirSync(dir, { recursive: true });
+      cb(null, dir);
+    },
+    filename: (req, _file, cb) => cb(null, `p${req.query.num}.bin`),
+  }),
+  limits: { fileSize: 64 * 1024 * 1024, files: 1 },
+});
+
+function chunkRoleLimits(uid) {
+  const u = db.prepare('SELECT * FROM users WHERE id=?').get(uid);
+  const role = roleOf(u);
+  return {
+    maxFile: role?.max_file_bytes || Number(process.env.MAX_UPLOAD_MB || 2048) * 1048576,
+    shortMaxTtl: role?.short_max_ttl || 30,
+  };
+}
+
+app.post('/api/upload/init', auth, wrap((req, res) => {
+  const uid = req.user.sub;
+  const { name, size, mime, parent_id, zone = 'long', ttl = null } = req.body || {};
+  const lim = chunkRoleLimits(uid);
+  const total = Number(size || 0);
+  if (total <= 0) return res.status(400).json({ error: 'size 必须大于 0' });
+  if (lim.maxFile > 0 && total > lim.maxFile) return res.status(413).json({ error: `超出本组单文件上限 ${fmtBytes(lim.maxFile)}` });
+  const partSize = 10 * 1024 * 1024;
+  const uidStr = nanoid(16);
+  db.prepare('INSERT INTO uploads (uid, user_id, name, mime, total, part_size, parent_id, zone, ttl) VALUES (?,?,?,?,?,?,?,?,?)').run(
+    uidStr, uid, safeName(name), mime || 'application/octet-stream', total, partSize,
+    parent_id === null || parent_id === '' ? null : Number(parent_id), zone === 'short' ? 'short' : 'long', ttl
+  );
+  const parts = Math.ceil(total / partSize);
+  res.json({ uid: uidStr, part_size: partSize, parts, received: [], done: 0, total });
+}));
+
+app.post('/api/upload/part', auth, (req, res, next) => {
+  CHUNKED.single('part')(req, res, (err) => {
+    if (err) return next(err);
+    wrap((req, res) => {
+      const uid = req.user.sub;
+      const up = db.prepare('SELECT * FROM uploads WHERE uid=? AND user_id=?').get(String(req.query.uid), uid);
+      if (!up) return res.status(404).json({ error: '上传任务不存在' });
+      const num = Number(req.query.num);
+      const bytes = req.file ? req.file.size : 0;
+      db.prepare('INSERT OR REPLACE INTO upload_parts (uid, num, bytes) VALUES (?,?,?)').run(up.uid, num, bytes);
+      const rec = db.prepare('SELECT num FROM upload_parts WHERE uid=?').all(up.uid).map((r) => r.num).sort((a, b) => a - b);
+      res.json({ num, bytes, received: rec, done: rec.length });
+    })(req, res, next);
+  });
+});
+
+app.get('/api/upload/status', auth, wrap((req, res) => {
+  const up = db.prepare('SELECT * FROM uploads WHERE uid=? AND user_id=?').get(String(req.query.uid), req.user.sub);
+  if (!up) return res.status(404).json({ error: '任务不存在' });
+  const rec = db.prepare('SELECT num FROM upload_parts WHERE uid=?').all(up.uid).map((r) => r.num);
+  res.json({
+    uid: up.uid, total: up.total, part_size: up.part_size,
+    parts: Math.ceil(up.total / up.part_size),
+    received: rec.sort((a, b) => a - b),
+    done: rec.length,
+    missing: Array.from({ length: Math.ceil(up.total / up.part_size) }, (_, i) => i).filter((i) => !rec.includes(i)),
+  });
+}));
+
+app.post('/api/upload/complete', auth, wrap((req, res) => {
+  const uid = req.user.sub;
+  const up = db.prepare('SELECT * FROM uploads WHERE uid=? AND user_id=?').get(String(req.body?.uid), uid);
+  if (!up) return res.status(400).json({ error: '任务不存在' });
+  const expected = Math.ceil(up.total / up.part_size);
+  const have = db.prepare('SELECT COUNT(*) c FROM upload_parts WHERE uid=?').get(up.uid).c;
+  if (have < expected) return res.status(400).json({ error: `分片不齐：${have}/${expected}` });
+
+  const lim = chunkRoleLimits(uid);
+  const role = roleOf(db.prepare('SELECT * FROM users WHERE id=?').get(uid));
+  if (up.zone === 'short') {
+    const ttlDays = up.ttl ? { '1h': 1, '1d': 1, '7d': 7, '30d': 30 }[up.ttl] || 1 : 1;
+    if (ttlDays > (role?.short_max_ttl || 30)) return res.status(403).json({ error: '短存时长超出本组权限' });
+  }
+
+  const me = db.prepare('SELECT * FROM users WHERE id=?').get(uid);
+  const quota = userQuota(me);
+  if (usedBytes(uid) + up.total > quota) return res.status(413).json({ error: `存储空间不足（超出配额 ${fmtBytes(up.total - (quota - usedBytes(uid)))}）` });
+
+  // 顺序拼接
+  const parentDir = path.join(STORAGE_DIR);
+  const dest = `${nanoid(16)}-${safeName(up.name)}`;
+  const out = fs.createWriteStream(path.join(parentDir, dest));
+  const partDir = path.join(PARTS_DIR, up.uid);
+  const nums = Array.from({ length: expected }, (_, i) => i);
+  (function pump(i) {
+    if (i >= nums.length) {
+      out.end(() => finish());
+      return;
+    }
+    const rs = fs.createReadStream(path.join(partDir, `p${nums[i]}.bin`));
+    rs.on('error', () => out.destroy());
+    rs.pipe(out, { end: false });
+    rs.on('end', () => pump(i + 1));
+  })(0);
+
+  let finished = false;
+  function finish() {
+    if (finished) return;
+    finished = true;
+    const rows = db.prepare(
+      `INSERT INTO files (user_id, zone, original_name, stored_name, size, expires_at, parent_id, is_folder, mime, kind, created_at, updated_at, rel_path)
+       VALUES (?,?,?,?,?,?,?,0,?,?,?,?,?)`
+    );
+    const expiresAt = up.zone === 'short'
+      ? db.prepare("SELECT datetime('now', ?) t").get(TTL_MAP[up.ttl] || '+1 days').t
+      : null;
+    const parent = up.parent_id;
+    const r = rows.run(uid, up.zone, safeName(up.name), dest, up.total, expiresAt, parent, up.mime, kindOf(up.mime, up.name), nowIso(), nowIso(), up.name);
+    const fileId = Number(r.lastInsertRowid);
+    if (kindOf(up.mime, up.name) === 'image') {
+      const t2 = nanoid(14);
+      db.prepare('INSERT INTO images (user_id, file_id, token) VALUES (?,?,?)').run(uid, fileId, t2);
+    }
+    db.prepare('DELETE FROM upload_parts WHERE uid=?').run(up.uid);
+    db.prepare('DELETE FROM uploads WHERE uid=?').run(up.uid);
+    try { fs.rmSync(partDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    logActivity(uid, 'upload_chunked', up.name, { size: up.total });
+    res.json({ ok: true, file_id: fileId, name: up.name, size: up.total });
+  }
+}));
+
+app.post('/api/upload/abort', auth, wrap((req, res) => {
+  const up = db.prepare('SELECT * FROM uploads WHERE uid=? AND user_id=?').get(String(req.body?.uid), req.user.sub);
+  if (up) {
+    db.prepare('DELETE FROM upload_parts WHERE uid=?').run(up.uid);
+    db.prepare('DELETE FROM uploads WHERE uid=?').run(up.uid);
+    try { fs.rmSync(path.join(PARTS_DIR, up.uid), { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+  res.json({ ok: true });
 }));
 
 // ---------- 上传 ----------
@@ -222,12 +472,23 @@ app.post('/api/files', auth, upload.array('files', 50), wrap((req, res) => {
     ? db.prepare("SELECT datetime('now', ?) t").get(TTL_MAP[ttl]).t
     : null;
 
-  const me = db.prepare('SELECT quota_bytes FROM users WHERE id=?').get(uid);
+  const me = db.prepare('SELECT * FROM users WHERE id=?').get(uid);
+  const role = roleOf(me);
   const quota = userQuota(me);
   const used = usedBytes(uid);
   const incoming = files.reduce((s, f) => s + f.size, 0);
   if (used + incoming > quota) {
-    return res.status(413).json({ error: `存储空间不足（剩余 ${((quota - used) / 1048576).toFixed(1)} MB）` });
+    return res.status(413).json({ error: `存储空间不足（剩余 ${fmtBytes(Math.max(0, quota - used))}）` });
+  }
+  if (role?.max_file_bytes > 0) {
+    const tooBig = files.filter((f) => f.size > role.max_file_bytes);
+    if (tooBig.length) return res.status(413).json({ error: `单文件超出本组上限 ${fmtBytes(role.max_file_bytes)}：${tooBig.map((f) => f.originalname).join(', ')}` });
+  }
+  // 短存 TTL 组限制
+  if (zone === 'short' && ttl) {
+    const days = { '1h': 1, '1d': 1, '7d': 7, '30d': 30 }[ttl] || 1;
+    const maxDays = role?.short_max_ttl || 30;
+    if (days > maxDays) return res.status(403).json({ error: `短存时长超出本组上限 ${maxDays} 天` });
   }
 
   const insert = db.prepare(
@@ -244,8 +505,13 @@ app.post('/api/files', auth, upload.array('files', 50), wrap((req, res) => {
     const stored = `${nanoid(16)}-${cleanName}`;
     fs.writeFileSync(path.join(STORAGE_DIR, stored), f.buffer);
     const mime = f.mimetype || 'application/octet-stream';
-    const r = insert.run(uid, zone, cleanName, stored, f.size, expiresAt, targetParent, mime, kindOf(mime, cleanName), nowIso(), nowIso(), norm);
-    ids.push(Number(r.lastInsertRowid));
+    const kind = kindOf(mime, cleanName);
+    const r = insert.run(uid, zone, cleanName, stored, f.size, expiresAt, targetParent, mime, kind, nowIso(), nowIso(), norm);
+    const fileId = Number(r.lastInsertRowid);
+    ids.push(fileId);
+    if (kind === 'image' && role?.image_host !== 0) {
+      db.prepare('INSERT INTO images (user_id, file_id, token) VALUES (?,?,?)').run(uid, fileId, nanoid(14));
+    }
   });
   logActivity(uid, 'upload', `${files.length} 个文件`, { zone });
   const rows = ids.map((id) => db.prepare('SELECT * FROM files WHERE id=?').get(id));
@@ -280,7 +546,7 @@ app.get('/api/files', auth, wrap((req, res) => {
   const direction = String(dir).toLowerCase() === 'asc' ? 'ASC' : 'DESC';
 
   const sql = `SELECT * FROM files WHERE ${where.join(' AND ')}
-    ORDER BY is_folder DESC, ${orderBy} ${direction} LIMIT ? OFFSET ?`;
+    ORDER BY starred DESC, is_folder DESC, ${orderBy} ${direction}, starred DESC, original_name ASC LIMIT ? OFFSET ?`;
   const rows = db.prepare(sql).all(...args, limit, (page - 1) * limit);
   const total = db.prepare(`SELECT COUNT(*) c FROM files WHERE ${where.join(' AND ')}`).get(...args).c;
 
@@ -432,7 +698,87 @@ app.post('/api/files/batch', auth, wrap((req, res) => {
     return res.json({ ok: true, count: rows.length });
   }
 
+  if (op === 'copy') {
+    const target = req.body.parent_id === null || req.body.parent_id === '' ? null : Number(req.body.parent_id);
+    const ins = db.prepare(
+      'INSERT INTO files (user_id, zone, original_name, stored_name, size, expires_at, parent_id, is_folder, mime, kind, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)'
+    );
+    let count = 0;
+    const copyOne = (id, targetParent) => {
+      const f = db.prepare('SELECT * FROM files WHERE id=? AND user_id=? AND deleted_at IS NULL').get(id, uid);
+      if (!f) return;
+      if (f.is_folder) {
+        const r = ins.run(uid, f.zone, f.original_name, '', 0, null, targetParent, 1, f.mime, 'folder', nowIso(), nowIso());
+        const kids = db.prepare('SELECT id FROM files WHERE user_id=? AND parent_id=? AND deleted_at IS NULL').all(uid, f.id);
+        for (const k of kids) copyOne(k.id, Number(r.lastInsertRowid));
+        count += 1;
+        return;
+      }
+      const newStored = `${nanoid(16)}-${safeName(f.original_name)}`;
+      fs.copyFileSync(path.join(STORAGE_DIR, f.stored_name), path.join(STORAGE_DIR, newStored));
+      ins.run(uid, f.zone, f.original_name, newStored, f.size, null, targetParent, 0, f.mime, f.kind, nowIso(), nowIso());
+      count += 1;
+    };
+    for (const r of rows) copyOne(r.id, target);
+    logActivity(uid, 'copy', `${rows.length} 项`, { count });
+    return res.json({ ok: true, count });
+  }
+
   res.status(400).json({ error: '未知操作' });
+}));
+
+// ---------- 图床（公网直链，/d/:token） ----------
+app.get('/d/:token', wrap((req, res) => {
+  const img = db.prepare('SELECT i.*, f.stored_name, f.mime, f.original_name, f.deleted_at, u.tier FROM images i JOIN files f ON f.id=i.file_id JOIN users u ON u.id=i.user_id WHERE i.token=?').get(req.params.token);
+  if (!img || img.deleted_at) return res.status(404).json({ error: '不存在或已删除' });
+  const role = roleOf(img);
+  if (role?.image_host === 0) return res.status(403).json({ error: '该用户组未开通图床' });
+  const abs = path.join(STORAGE_DIR, img.stored_name);
+  if (!fs.existsSync(abs)) return res.status(410).json({ error: '实体已丢失' });
+  res.setHeader('Content-Type', img.mime || 'application/octet-stream');
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  if (req.query.ref !== undefined) res.setHeader('Access-Control-Allow-Origin', '*');
+  res.sendFile(abs);
+}));
+
+// 图床信息（尺寸等）
+app.get('/api/images', auth, wrap((req, res) => {
+  const rows = db.prepare(
+    `SELECT i.id, i.file_id, i.token, i.width, i.height, i.created_at, f.original_name, f.size, f.deleted_at
+     FROM images i JOIN files f ON f.id=i.file_id WHERE i.user_id=? ORDER BY i.id DESC LIMIT 200`
+  ).all(req.user.sub);
+  res.json({ items: rows.filter((r) => !r.deleted_at), public_base: process.env.PUBLIC_BASE || `${req.protocol}://${req.get('host')}` });
+}));
+
+// ---------- URL 导入 ----------
+app.post('/api/import', auth, wrap(async (req, res) => {
+  const uid = req.user.sub;
+  const { url, name, parent_id, zone = 'long' } = req.body || {};
+  const target = String(url || '').trim();
+  if (!/^https?:\/\//i.test(target)) return res.status(400).json({ error: '仅支持 http/https 链接' });
+  const u = db.prepare('SELECT * FROM users WHERE id=?').get(uid);
+  const role = roleOf(u);
+  const maxFile = role?.max_file_bytes || 0;
+  const r = await fetch(target, { redirect: 'follow', signal: AbortSignal.timeout(300000) }).catch((e) => ({ error: e.message }));
+  if (r.error || !r.ok) return res.status(502).json({ error: `抓取失败：${r.error || r.status}` });
+  const buf = Buffer.from(await r.arrayBuffer());
+  if (maxFile > 0 && buf.length > maxFile) return res.status(413).json({ error: `超出本组单文件上限 ${fmtBytes(maxFile)}` });
+  const me = db.prepare('SELECT * FROM users WHERE id=?').get(uid);
+  if (usedBytes(uid) + buf.length > userQuota(me)) return res.status(413).json({ error: '存储空间不足' });
+  const mime = r.headers.get('content-type') || 'application/octet-stream';
+  const fname = safeName(name || target.split('/').filter(Boolean).pop() || 'imported');
+  const stored = `${nanoid(16)}-${fname}`;
+  fs.writeFileSync(path.join(STORAGE_DIR, stored), buf);
+  const pBind = (parent_id == null || parent_id === '') ? null : Number(parent_id);
+  const ins = db.prepare(
+    'INSERT INTO files (user_id, zone, original_name, stored_name, size, parent_id, is_folder, mime, kind, created_at, updated_at, rel_path) VALUES (?,?,?,?,?,?,0,?,?,?,?,?)'
+  );
+  const ir = ins.run(uid, zone === 'short' ? 'short' : 'long', fname, stored, buf.length,
+    pBind, mime, kindOf(mime, fname), nowIso(), nowIso(), fname);
+  const fileId = Number(ir.lastInsertRowid);
+  if (kindOf(mime, fname) === 'image') db.prepare('INSERT INTO images (user_id, file_id, token) VALUES (?,?,?)').run(uid, fileId, nanoid(14));
+  logActivity(uid, 'import', fname, { url: target.slice(0, 160) });
+  res.json({ file_id: fileId, name: fname, size: buf.length, mime });
 }));
 
 // ---------- 下载 / 预览 ----------
@@ -553,16 +899,51 @@ function publicShare(token) {
   return { share: s };
 }
 
+// 公开目录树：递归生成（限 2000 节点），保留相对路径，与站内结构一致
+function publicTree(share) {
+  const meta = db.prepare('SELECT * FROM files WHERE id=?').get(share.target_id);
+  if (!meta) return null;
+  const out = {
+    name: meta.original_name, is_folder: !!meta.is_folder, id: meta.id,
+    size: meta.is_folder ? null : meta.size, mime: meta.mime, kind: meta.kind, created_at: meta.created_at,
+    path: meta.original_name, children: meta.is_folder ? [] : undefined,
+  };
+  if (meta.is_folder) {
+    const limit = { n: 0 };
+    const walk = (parentId, prefix) => {
+      const kids = db.prepare(
+        "SELECT * FROM files WHERE parent_id=? AND user_id=? AND deleted_at IS NULL ORDER BY is_folder DESC, original_name"
+      ).all(parentId, share.user_id);
+      const arr = [];
+      for (const k of kids) {
+        if (limit.n >= 2000) break;
+        limit.n += 1;
+        const node = {
+          name: k.original_name, is_folder: !!k.is_folder, id: k.id,
+          size: k.is_folder ? null : k.size, mime: k.mime, kind: k.kind, created_at: k.created_at,
+          path: `${prefix}/${k.original_name}`,
+        };
+        if (k.is_folder) node.children = walk(k.id, node.path);
+        arr.push(node);
+      }
+      return arr;
+    };
+    out.children = walk(meta.id, meta.original_name);
+  }
+  return out;
+}
+
 app.get('/api/public/:token', wrap((req, res) => {
   const { share, error } = publicShare(req.params.token);
   if (error) return res.status(error).json({ error: error === 410 ? '分享已过期' : '分享不存在' });
-  const meta = db.prepare('SELECT id, original_name, size, mime, kind, is_folder, created_at FROM files WHERE id=?').get(share.target_id);
-  if (!meta) return res.status(404).json({ error: '内容已删除' });
-  let children = [];
-  if (meta.is_folder) {
-    children = db.prepare('SELECT id, original_name, size, mime, kind, is_folder FROM files WHERE parent_id=? AND deleted_at IS NULL ORDER BY is_folder DESC, original_name').all(meta.id);
-  }
-  res.json({ target: meta, children, has_password: !!share.password_hash, expires_at: share.expires_at });
+  const tree = publicTree(share);
+  if (!tree) return res.status(404).json({ error: '内容已删除' });
+  res.json({
+    target: tree,
+    is_folder: !!share.is_folder,
+    has_password: !!share.password_hash,
+    expires_at: share.expires_at,
+  });
 }));
 
 app.get('/api/public/:token/download', wrap((req, res) => {
@@ -572,7 +953,18 @@ app.get('/api/public/:token/download', wrap((req, res) => {
     const pwd = String(req.query.password || '');
     if (!bcrypt.compareSync(pwd, share.password_hash)) return res.status(401).json({ error: '提取码不正确' });
   }
-  const fileId = Number(req.query.file || share.target_id);
+  let fileId = Number(req.query.file || share.target_id);
+  // 目录分享：file 可以是子目录内文件 id，校验必须是 target 的后代
+  if (share.is_folder && fileId !== Number(share.target_id)) {
+    let cur = db.prepare('SELECT id, parent_id FROM files WHERE id=?').get(fileId);
+    let ok = false;
+    while (cur && cur.id !== Number(share.target_id)) {
+      if (cur.parent_id === null) break;
+      cur = db.prepare('SELECT id, parent_id FROM files WHERE id=?').get(cur.parent_id);
+      if (cur && cur.id === Number(share.target_id)) ok = true;
+    }
+    if (!ok) return res.status(404).json({ error: '该文件不在分享范围内' });
+  }
   const f = db.prepare('SELECT * FROM files WHERE id=? AND deleted_at IS NULL').get(fileId);
   if (!f || f.is_folder) return res.status(404).json({ error: '文件不存在' });
   const abs = path.join(STORAGE_DIR, f.stored_name);
@@ -591,45 +983,159 @@ app.get('/api/activity', auth, wrap((req, res) => {
 }));
 
 // ---------- 用户管理（管理员） ----------
-app.get('/api/users', admin, wrap((req, res) => {
-  const rows = db.prepare('SELECT id, email, display_name, is_admin, disabled, quota_bytes, created_at FROM users ORDER BY id').all();
-  const out = rows.map((u) => ({
-    ...u,
-    is_admin: !!u.is_admin,
-    disabled: !!u.disabled,
-    used_bytes: usedBytes(u.id),
-  }));
-  res.json({ items: out });
-}));
-
 app.post('/api/users', admin, wrap((req, res) => {
-  const { email, password, display_name, is_admin, quota_gb } = req.body || {};
+  const { email, password, display_name, is_admin, quota_gb, tier } = req.body || {};
   const mail = normEmail(email);
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail)) return res.status(400).json({ error: '邮箱格式不正确' });
   if (!password || String(password).length < 6) return res.status(400).json({ error: '密码至少 6 位' });
   if (db.prepare('SELECT id FROM users WHERE lower(email)=?').get(mail)) return res.status(409).json({ error: '该邮箱已存在' });
-  const r = db.prepare('INSERT INTO users (email, password_hash, is_admin, display_name, quota_bytes) VALUES (?,?,?,?,?)').run(
+  const r = db.prepare('INSERT INTO users (email, password_hash, is_admin, display_name, quota_bytes, tier) VALUES (?,?,?,?,?,?)').run(
     mail, bcrypt.hashSync(String(password), 10), is_admin ? 1 : 0, display_name ? String(display_name).slice(0, 40) : null,
-    quota_gb ? Number(quota_gb) * 1024 * 1024 * 1024 : DEFAULT_QUOTA
+    quota_gb ? Number(quota_gb) * 1024 * 1024 * 1024 : null, Number(tier ?? 1)
   );
   logActivity(req.user.sub, 'user_create', mail);
-  res.json(db.prepare('SELECT id, email, display_name, is_admin, disabled, quota_bytes, created_at FROM users WHERE id=?').get(Number(r.lastInsertRowid)));
+  notify(Number(r.lastInsertRowid), 'system', '账号已创建', '管理员为你开通了幻想云盘');
+  res.json(db.prepare('SELECT id, email, display_name, is_admin, disabled, status, tier, quota_bytes, created_at FROM users WHERE id=?').get(Number(r.lastInsertRowid)));
 }));
 
 app.patch('/api/users/:id', admin, wrap((req, res) => {
   const id = Number(req.params.id);
   const target = db.prepare('SELECT * FROM users WHERE id=?').get(id);
   if (!target) return res.status(404).json({ error: '用户不存在' });
-  const { password, disabled, is_admin, display_name, quota_gb } = req.body || {};
+  const { password, disabled, is_admin, display_name, quota_gb, tier } = req.body || {};
   if (target.id === req.user.sub && disabled) return res.status(400).json({ error: '不能停用自己' });
   if (target.id === req.user.sub && is_admin === false) return res.status(400).json({ error: '不能撤销自己的管理员身份' });
   if (password) db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(bcrypt.hashSync(String(password), 10), id);
-  if (disabled !== undefined) db.prepare('UPDATE users SET disabled=? WHERE id=?').run(disabled ? 1 : 0, id);
+  if (disabled !== undefined) db.prepare('UPDATE users SET disabled=?, status=? WHERE id=?').run(disabled ? 1 : 0, disabled ? 'deactivated' : 'active', id);
   if (is_admin !== undefined) db.prepare('UPDATE users SET is_admin=? WHERE id=?').run(is_admin ? 1 : 0, id);
   if (display_name !== undefined) db.prepare('UPDATE users SET display_name=? WHERE id=?').run(String(display_name).slice(0, 40), id);
   if (quota_gb !== undefined) db.prepare('UPDATE users SET quota_bytes=? WHERE id=?').run(Number(quota_gb) * 1024 * 1024 * 1024, id);
+  if (tier !== undefined) {
+    if (!db.prepare('SELECT tier FROM roles WHERE tier=?').get(Number(tier))) return res.status(400).json({ error: '等级不存在' });
+    db.prepare('UPDATE users SET tier=? WHERE id=?').run(Number(tier), id);
+    notify(id, 'system', '身份组调整', `当前等级 lv${tier}`);
+  }
   logActivity(req.user.sub, 'user_update', target.email);
   res.json({ ok: true });
+}));
+
+// ---------- 站长工具 ----------
+app.get('/api/site', admin, wrap((req, res) => {
+  res.json({
+    settings: {
+      register_open: setting('register_open', '1'),
+      register_invite: setting('register_invite', '0'),
+      register_review: setting('register_review', '0'),
+      register_tier: setting('register_tier', '1'),
+      cleanup_inactive_days: setting('cleanup_inactive_days', '0'),
+      login_layout: setting('login_layout', 'split'),
+      login_image: setting('login_image', ''),
+      logo: setting('logo', ''),
+      theme_default: setting('theme_default', 'light'),
+      radius: setting('radius', '2'),
+      background: setting('background', ''),
+      announcement_text: setting('announcement_text', ''),
+      modal_notice: setting('modal_notice', ''),
+    },
+    pending: db.prepare("SELECT id, email, display_name, tier, created_at FROM users WHERE status='pending' ORDER BY id").all(),
+    invites: db.prepare('SELECT * FROM invites ORDER BY created_at DESC LIMIT 50').all(),
+    redeems: db.prepare('SELECT * FROM redeem_codes ORDER BY created_at DESC LIMIT 50').all(),
+    announcements: db.prepare('SELECT * FROM announcements ORDER BY id DESC LIMIT 20').all(),
+  });
+}));
+
+app.post('/api/site/settings', admin, wrap((req, res) => {
+  for (const k of Object.keys(req.body || {})) setSetting(k, (req.body)[k]);
+  res.json({ ok: true });
+}));
+
+app.post('/api/site/invites', admin, wrap((req, res) => {
+  const { count = 1, max_use = 1, expires_hours = 0 } = req.body || {};
+  const expiresAt = expires_hours ? db.prepare("SELECT datetime('now', ?) t").get(`+${Number(expires_hours)} hours`).t : null;
+  const out = [];
+  for (let i = 0; i < Math.min(50, Number(count)); i++) {
+    const code = 'INV-' + nanoid(8).toUpperCase();
+    db.prepare('INSERT INTO invites (code, created_by, max_use, expires_at) VALUES (?,?,?,?)').run(code, req.user.sub, Number(max_use), expiresAt);
+    out.push(code);
+  }
+  res.json({ codes: out });
+}));
+
+app.post('/api/site/redeems', admin, wrap((req, res) => {
+  const { count = 1, target_tier, max_use = 1, expires_hours = 0 } = req.body || {};
+  const tier = Number(target_tier);
+  if (!db.prepare('SELECT tier FROM roles WHERE tier=?').get(tier)) return res.status(400).json({ error: '目标等级不存在' });
+  const expiresAt = expires_hours ? db.prepare("SELECT datetime('now', ?) t").get(`+${Number(expires_hours)} hours`).t : null;
+  const out = [];
+  for (let i = 0; i < Math.min(50, Number(count)); i++) {
+    const code = 'RV-' + nanoid(8).toUpperCase();
+    db.prepare('INSERT INTO redeem_codes (code, target_tier, max_use, expires_at, created_by) VALUES (?,?,?,?,?)').run(code, tier, Number(max_use), expiresAt, req.user.sub);
+    out.push({ code, target_tier: tier });
+  }
+  res.json({ codes: out });
+}));
+
+app.post('/api/site/announce', admin, wrap((req, res) => {
+  const { title, body, active_until } = req.body || {};
+  if (!title) return res.status(400).json({ error: '缺少标题' });
+  db.prepare('INSERT INTO announcements (title, body, active_until) VALUES (?,?,?)').run(String(title).slice(0, 80), String(body || '').slice(0, 2000), active_until || null);
+  const users = db.prepare("SELECT id FROM users WHERE status='active'").all();
+  for (const u of users) notify(u.id, 'announce', title, String(body || '').slice(0, 200));
+  res.json({ ok: true });
+}));
+
+app.post('/api/site/review', admin, wrap((req, res) => {
+  const { user_id, approve, tier } = req.body || {};
+  const u = db.prepare("SELECT * FROM users WHERE id=? AND status='pending'").get(Number(user_id));
+  if (!u) return res.status(404).json({ error: '用户不在待审状态' });
+  if (approve) {
+    db.prepare('UPDATE users SET status=?, tier=? WHERE id=?').run('active', Number(tier ?? u.tier), u.id);
+    notify(u.id, 'review', '账号审核通过', `已开通 ${db.prepare('SELECT name FROM roles WHERE tier=?').get(Number(tier ?? u.tier))?.name || '账号'}`);
+  } else {
+    db.prepare("UPDATE users SET status='deactivated', disabled=1 WHERE id=?").run(u.id);
+  }
+  res.json({ ok: true });
+}));
+
+app.post('/api/site/silence', admin, wrap((req, res) => {
+  const days = Number(setting('cleanup_inactive_days', '0'));
+  if (!days) return res.json({ ok: true, deactivated: 0, note: '未开启静默清除' });
+  const rows = db.prepare(
+    "SELECT id FROM users WHERE status='active' AND is_admin=0 AND (last_login_at IS NULL OR last_login_at <= datetime('now', ?))"
+  ).all(`-${days} days`);
+  for (const r of rows) {
+    db.prepare("UPDATE users SET status='deactivated', disabled=1 WHERE id=?").run(r.id);
+    notify(r.id, 'system', '账号静默停用', `超过 ${days} 天未登录`);
+  }
+  res.json({ ok: true, deactivated: rows.length });
+}));
+
+const brandUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => { fs.mkdirSync(path.join(STORAGE_DIR, 'branding'), { recursive: true }); cb(null, path.join(STORAGE_DIR, 'branding')); },
+    filename: (_req, file, cb) => cb(null, `brand-${Date.now()}-${safeName(file.originalname).replace(/[^\w.-]/g, '_')}`),
+  }),
+  limits: { fileSize: 8 * 1024 * 1024 },
+});
+app.post('/api/site/branding', admin, brandUpload.single('file'), wrap((req, res) => {
+  const key = req.body?.key || 'logo';
+  if (!req.file) return res.status(400).json({ error: '未收到文件' });
+  setSetting(key, `/branding/${req.file.filename}`);
+  res.json({ ok: true, url: `/branding/${req.file.filename}` });
+}));
+app.get('/branding/:file', (req, res) => {
+  res.sendFile(path.join(STORAGE_DIR, 'branding', path.basename(req.params.file)));
+});
+
+// 用户列表带身份组
+app.get('/api/users', admin, wrap((req, res) => {
+  const rows = db.prepare('SELECT id, email, display_name, is_admin, disabled, status, tier, quota_bytes, created_at, last_login_at FROM users ORDER BY id').all();
+  const out = rows.map((u) => ({
+    ...u, is_admin: !!u.is_admin, disabled: !!u.disabled,
+    role: db.prepare('SELECT name FROM roles WHERE tier=?').get(u.tier)?.name || '访客',
+    used_bytes: usedBytes(u.id),
+  }));
+  res.json({ items: out });
 }));
 
 app.delete('/api/users/:id', admin, wrap((req, res) => {

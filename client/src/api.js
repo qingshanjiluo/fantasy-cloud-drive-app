@@ -78,6 +78,93 @@ export const api = {
 
   // 预览用直连 URL（图片/视频/PDF 可直接给 <img>/<video>，带 token 查询参数）
   inlineUrl: (id) => `${BASE}/api/files/${id}/download?inline=1&t=${encodeURIComponent(token.get())}`,
+
+  // 图床公网直链（无需登录即可 <img> 引用）
+  imageHostUrl(fileId, imagesToken) {
+    return `${BASE}/d/${imagesToken}?ref=1`;
+  },
+
+  // 分片断点续传：file >= 20MB 自动走分片通道
+  async uploadChunked(file, { onProgress, signal, parent_id, zone = 'long', ttl, name } = {}) {
+    const initBody = { name: name || file.name, size: file.size, mime: file.type || 'application/octet-stream', parent_id, zone, ttl };
+    const init = await request('POST', '/api/upload/init', initBody, { raw: true }).then((r) => r.json());
+    const uid = init.uid;
+    const partSize = init.part_size;
+    const total = init.parts;
+
+    // 断点：查已收分片
+    const status = await request('GET', `/api/upload/status?uid=${uid}`, null, { raw: true }).then((r) => r.json());
+    const missing = status.missing && status.missing.length ? status.missing : Array.from({ length: total }, (_, i) => i);
+
+    let uploaded = status.done || 0;
+    let t0 = Date.now();
+    let lastBytes = uploaded * partSize;
+
+    for (const num of missing) {
+      if (signal?.aborted) {
+        await request('POST', '/api/upload/abort', { uid }, { raw: true }).catch(() => {});
+        throw new Error('已取消');
+      }
+      const start = num * partSize;
+      const end = Math.min(start + partSize, file.size);
+      const slice = file.slice(start, end);
+      const fd = new FormData();
+      fd.append('part', slice, `p${num}`);
+      const xhr = new XMLHttpRequest();
+      await new Promise((resolve, reject) => {
+        xhr.open('POST', `${BASE}/api/upload/part?uid=${encodeURIComponent(uid)}&num=${num}`);
+        if (token.get()) xhr.setRequestHeader('Authorization', `Bearer ${token.get()}`);
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable && onProgress) {
+            const base = (num * partSize + e.loaded) ;
+            const pct = Math.min(100, Math.round((base / file.size) * 100));
+            const speed = (num * partSize + e.loaded - lastBytes) / Math.max(0.4, (Date.now() - t0) / 1000);
+            lastBytes = num * partSize + e.loaded;
+            onProgress(pct, { speed, part: num + 1, parts: total, uid });
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            uploaded += 1;
+            resolve();
+          } else reject(new Error(`分片 ${num} 失败 (${xhr.status})`));
+        };
+        xhr.onerror = () => reject(new Error('网络错误，分片中断'));
+        xhr.onabort = () => reject(new Error('已取消'));
+        if (signal) signal.addEventListener('abort', () => xhr.abort());
+        t0 = Date.now();
+        lastBytes = num * partSize;
+        xhr.send(fd);
+      });
+    }
+
+    const done = await request('POST', '/api/upload/complete', { uid }, { raw: true }).then((r) => r.json());
+    if (!done.ok) throw new Error(done.error || '合并失败');
+    if (onProgress) onProgress(100, { speed: 0, part: total, parts: total, uid });
+    return done;
+  },
+
+  // 小文件直传（保持原通道）
+  uploadSmall(formData, { onProgress, signal } = {}) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', BASE + '/api/files');
+      if (token.get()) xhr.setRequestHeader('Authorization', `Bearer ${token.get()}`);
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable && onProgress) onProgress(Math.round((e.loaded / e.total) * 100));
+      };
+      xhr.onload = () => {
+        let data = {};
+        try { data = JSON.parse(xhr.responseText || '{}'); } catch { /* 非 JSON */ }
+        if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+        else reject(new Error(data.error || `上传失败 (${xhr.status})`));
+      };
+      xhr.onerror = () => reject(new Error('网络错误，上传失败'));
+      xhr.onabort = () => reject(new Error('已取消'));
+      if (signal) signal.addEventListener('abort', () => xhr.abort());
+      xhr.send(formData);
+    });
+  },
 };
 
 export const fmtSize = (n) => {

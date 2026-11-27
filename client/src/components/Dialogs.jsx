@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Icon, Modal } from '../ui.jsx';
-import { api } from '../api.js';
+import { Icon, Modal, useToast } from '../ui.jsx';
+import { api, fmtSize } from '../api.js';
 
 /* ---------- 新建目录 ---------- */
-export function NewFolderDialog({ open, onClose, onCreate, zone, ttl }) {
+export function NewFolderDialog({ open, onClose, onCreate, zone, ttl, parentName }) {
   const [name, setName] = useState('');
   useEffect(() => { if (open) setName(''); }, [open]);
   return (
@@ -30,7 +30,7 @@ export function NewFolderDialog({ open, onClose, onCreate, zone, ttl }) {
         />
       </label>
       <p className="mt-3 text-[11.5px] text-muted">
-        将创建在当前所在位置 · {zone === 'short' ? `短存区（${ttl || '1d'} 后自动清除）` : '长存区'}
+        将创建在{parentName || '当前所在位置'} · {zone === 'short' ? `短存区（${ttl || '1d'} 后自动清除）` : '长存区'}
       </p>
     </Modal>
   );
@@ -63,8 +63,8 @@ export function RenameDialog({ open, onClose, item, onRename }) {
   );
 }
 
-/* ---------- 移动 ---------- */
-export function MoveDialog({ open, onClose, onMove, excludeIds = [] }) {
+/* ---------- 移动 / 复制 ---------- */
+export function MoveDialog({ open, onClose, onMove, excludeIds = [], copyMode = false }) {
   const [tree, setTree] = useState([]);
   const [target, setTarget] = useState(null);
 
@@ -96,11 +96,11 @@ export function MoveDialog({ open, onClose, onMove, excludeIds = [] }) {
     <Modal
       open={open}
       onClose={onClose}
-      title="移动到"
+      title={copyMode ? '复制到' : '移动到'}
       footer={
         <>
           <button className="btn btn-ghost" onClick={onClose}>取消</button>
-          <button className="btn btn-primary" onClick={() => onMove(target)}>移动到此处</button>
+          <button className="btn btn-primary" onClick={() => onMove(target)}>{copyMode ? '复制到这里' : '移动到此处'}</button>
         </>
       }
     >
@@ -115,6 +115,56 @@ export function MoveDialog({ open, onClose, onMove, excludeIds = [] }) {
         </button>
         {byParent(null).map((n) => <Node key={n.id} node={n} depth={0} />)}
       </div>
+    </Modal>
+  );
+}
+
+/* ---------- 从链接存入 ---------- */
+export function UrlImportDialog({ open, onClose, onImported, parent }) {
+  const [url, setUrl] = useState('');
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const toast = useToast();
+
+  useEffect(() => { if (open) { setUrl(''); setName(''); setMsg(''); } }, [open]);
+
+  const run = async () => {
+    setBusy(true); setMsg('抓取中 ···');
+    try {
+      const r = await api.post('/api/import', { url: url.trim(), name: name.trim() || undefined, parent_id: parent || null });
+      toast.ok(`已存入 ${r.name}（${fmtSize(r.size)}）`);
+      onImported?.();
+      onClose();
+    } catch (e) {
+      setMsg(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="从链接存入网盘"
+      footer={
+        <>
+          <button className="btn btn-ghost" onClick={onClose}>取消</button>
+          <button className="btn btn-primary" disabled={busy || !url} onClick={run}>{busy ? '抓取中 ···' : '存入'}</button>
+        </>
+      }
+    >
+      <label className="block">
+        <span className="eyebrow">公网文件链接</span>
+        <input className="input mt-2" autoFocus value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/file.png" />
+      </label>
+      <label className="mt-3 block">
+        <span className="eyebrow">保存为（可选）</span>
+        <input className="input mt-2" value={name} onChange={(e) => setName(e.target.value)} placeholder="默认取链接末段" />
+      </label>
+      <p className="mt-3 text-[11.5px] text-muted">服务端直接抓取并入库，保留原文件；单文件上限由你的身份组决定。</p>
+      {msg && <p className="mt-2 text-[12px]" style={{ color: msg === '抓取中 ···' ? 'var(--brass)' : 'var(--danger)' }}>{msg}</p>}
     </Modal>
   );
 }
