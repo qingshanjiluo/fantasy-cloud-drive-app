@@ -95,6 +95,8 @@ function Shell() {
   const [announce, setAnnounce] = useState(null);
   const [notif, setNotif] = useState(null);
   const [notifs, setNotifs] = useState([]);
+  const [myMsgs, setMyMsgs] = useState([]);
+  const [msgsUnread, setMsgsUnread] = useState(0);
 
   const fileInput = useRef(null);
   const folderInput = useRef(null);
@@ -104,18 +106,19 @@ function Shell() {
     return () => clearTimeout(t);
   }, [query]);
 
-  // 公告 / 通知
+  // 公告 / 通知（合并 系统通知 + 站长消息 未读）
+  const loadNotifs = useCallback(() => {
+    api.get('/api/notifications').then((d) => { setNotif(d.unread || 0); setNotifs(d.items || []); }).catch(() => {});
+    api.myMessages().then((d) => { setMsgsUnread(d.unread || 0); setMyMsgs(d.items || []); }).catch(() => {});
+  }, []);
   useEffect(() => {
     if (!user) return;
     api.get('/api/announcements').then((d) => {
       const first = (d.items || [])[0];
       setAnnounce(first || null);
     }).catch(() => {});
-    api.get('/api/notifications').then((d) => {
-      setNotif(d.unread || 0);
-      setNotifs(d.items || []);
-    }).catch(() => {});
-  }, [user, view]);
+    loadNotifs();
+  }, [user, view, loadNotifs]);
 
   const load = useCallback(async () => {
     if (view === 'files' || view === 'starred' || view === 'trash') {
@@ -579,18 +582,11 @@ function Shell() {
             <div className="flex gap-1">
               <button
                 className="btn btn-ghost btn-sm relative"
-                title="通知"
-                onClick={() => {
-                  setNotifs((prev) => (view === 'notifs' ? prev : prev));
-                  api.get('/api/notifications').then((d) => {
-                    setNotifs(d.items || []);
-                    setNotif(d.unread || 0);
-                    setView('notifs');
-                  }).catch(() => {});
-                }}
+                title="消息（系统/站长/提权）"
+                onClick={() => { loadNotifs(); setView('notifs'); }}
               >
                 <Icon name="activity" size={13} />
-                {notif > 0 && <span className="absolute -right-1 -top-1 grid h-[14px] min-w-[14px] place-items-center rounded-full bg-brass px-0.5 text-[8px] text-white">{notif}</span>}
+                {(notif || 0) + (msgsUnread || 0) > 0 && <span className="absolute -right-1 -top-1 grid h-[14px] min-w-[14px] place-items-center rounded-full bg-brass px-0.5 text-[8px] text-white">{(notif || 0) + (msgsUnread || 0)}</span>}
               </button>
               <button className="btn btn-ghost btn-sm" title="切换主题" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>
                 <Icon name={theme === 'light' ? 'moon' : 'sun'} size={13} />
@@ -662,11 +658,12 @@ function Shell() {
           {view === 'notifs' && (
             <div className="max-w-[640px] space-y-4">
               <div className="flex items-center justify-between">
-                <h2 className="serif text-[22px]">通知</h2>
-                <button className="btn btn-sm" onClick={() => { api.post('/api/notifications/read').then(() => { setNotif(0); load(); }); toast.ok('已全部读'); }}>全部标记已读</button>
+                <h2 className="serif text-[22px]">消息中心</h2>
+                <button className="btn btn-sm" onClick={() => { api.post('/api/notifications/read').then(() => { setNotif(0); loadNotifs(); }); toast.ok('已读'); }}>全部标记已读</button>
               </div>
               <div className="card overflow-hidden">
-                {notifs.length === 0 && <div className="py-14 text-center text-[12px] text-muted">暂无通知</div>}
+                <div className="px-4 pt-3 eyebrow">系统 / 站长 / 提权通知</div>
+                {notifs.length === 0 && <div className="py-6 text-center text-[12px] text-muted">暂无通知</div>}
                 {notifs.map((n) => (
                   <div key={n.id} className="flex items-start justify-between border-b border-hair px-4 py-3 last:border-0" style={{ opacity: n.read ? 0.55 : 1 }}>
                     <div>
@@ -677,6 +674,23 @@ function Shell() {
                   </div>
                 ))}
               </div>
+              {myMsgs.length > 0 && (
+                <div className="card overflow-hidden">
+                  <div className="px-4 pt-3 eyebrow">我给站长的消息</div>
+                  {myMsgs.map((m) => (
+                    <div key={m.id} className="border-b border-hair px-4 py-3 last:border-0">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[13px]">{m.subject || '反馈'}</span>
+                        <span className="mono flex-none text-[10px] text-muted">{fmtTime(m.created_at)}</span>
+                      </div>
+                      <div className="mt-0.5 text-[11.5px] text-muted">{m.body}</div>
+                      {m.reply
+                        ? <div className="mt-2 border-l-2 pl-2 text-[11.5px]" style={{ borderColor: 'var(--brass)' }}><span className="text-brass">站长回复：</span>{m.reply}</div>
+                        : <div className="mt-1 text-[10.5px] text-muted">等待站长回复 ···</div>}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -777,7 +791,7 @@ function Shell() {
           {view === 'shares' && <SharesPanel />}
           {view === 'site' && <SitePanel />}
           {view === 'center' && <DownloadCenter downloads={downloads} uploads={uploads} conc={conc} setConc={setConc} onRefresh={() => api.downloads(100).then((d) => setDownloads(d.items || [])).catch(() => {})} />}
-          {view === 'info' && <InfoPanel contact={contact} />}
+          {view === 'info' && <InfoPanel contact={contact} onSent={() => loadNotifs()} />}
           {view === 'settings' && <SettingsPanel me={user} roles={roles} onUserChange={setUser} theme={theme} setTheme={setTheme} />}
         </div>
       </main>

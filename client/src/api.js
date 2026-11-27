@@ -100,6 +100,20 @@ export const api = {
     return request('POST', '/api/site/contact', body, { raw: true }).then((r) => r.json());
   },
 
+  // 头像上传
+  uploadAvatar(file) {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request('POST', '/api/auth/avatar', fd, { raw: true, form: true }).then((r) => r.json());
+  },
+  // 站长消息
+  myMessages() {
+    return request('GET', '/api/messages', null, { raw: true }).then((r) => r.json());
+  },
+  sendMessage(subject, body) {
+    return request('POST', '/api/messages', { subject, body }, { raw: true }).then((r) => r.json());
+  },
+
   // 预览用直连 URL（图片/视频/PDF 可直接给 <img>/<video>，带 token 查询参数）
   inlineUrl: (id) => `${BASE}/api/files/${id}/download?inline=1&t=${encodeURIComponent(token.get())}`,
 

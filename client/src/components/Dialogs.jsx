@@ -172,13 +172,17 @@ export function UrlImportDialog({ open, onClose, onImported, parent }) {
 /* ---------- 分享 ---------- */
 export function ShareDialog({ open, onClose, item, onCreated }) {
   const [hours, setHours] = useState('0');
+  const [hasPwd, setHasPwd] = useState(false);
   const [password, setPassword] = useState('');
+  const [embedPwd, setEmbedPwd] = useState(true);
+  const [maxSaves, setMaxSaves] = useState('0');
+  const [maxAttempts, setMaxAttempts] = useState('0');
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
 
   useEffect(() => {
-    if (open) { setResult(null); setPassword(''); setHours('0'); setErr(''); }
+    if (open) { setResult(null); setPassword(''); setHasPwd(false); setHours('0'); setMaxSaves('0'); setMaxAttempts('0'); setEmbedPwd(true); setErr(''); }
   }, [open]);
 
   const create = async () => {
@@ -187,7 +191,9 @@ export function ShareDialog({ open, onClose, item, onCreated }) {
       const r = await api.post('/api/shares', {
         target_id: item.id,
         expires_hours: Number(hours) || null,
-        password: password || null,
+        password: hasPwd && password ? password : null,
+        max_saves: Number(maxSaves) || 0,
+        max_pwd_attempts: Number(maxAttempts) || 0,
       });
       setResult(r);
       onCreated?.(r);
@@ -198,7 +204,10 @@ export function ShareDialog({ open, onClose, item, onCreated }) {
     }
   };
 
-  const link = result ? `${window.location.origin}/s/${result.token}` : '';
+  // 链接：若开启"内嵌提取码"且设置了提取码，则 ?pwd=xxx（打开自动填入）
+  const link = result
+    ? `${window.location.origin}/s/${result.token}${(result.has_password && embedPwd && password) ? `?pwd=${encodeURIComponent(password)}` : ''}`
+    : '';
 
   return (
     <Modal
@@ -219,9 +228,11 @@ export function ShareDialog({ open, onClose, item, onCreated }) {
     >
       {result ? (
         <div>
-          <p className="text-[12.5px] text-muted">任何人都可凭此链接访问（无需登录）：</p>
+          <p className="text-[12.5px] text-muted">
+            分享人信息（头像/昵称/身份组/签名）会展示在打开页顶部。任何人可凭此链接访问。
+          </p>
           <div className="mono mt-2 break-all border border-hair bg-surface2 px-3 py-2 text-[12px]">{link}</div>
-          {result.has_password && <p className="mt-2 text-[11.5px] text-brass">已设置提取码</p>}
+          {result.has_password && <p className="mt-2 text-[11.5px] text-brass">已设置提取码{embedPwd ? '（已内嵌在链接，打开自动填入）' : ''}</p>}
           {result.expires_at && <p className="mt-1 text-[11.5px] text-muted">有效期至 {result.expires_at}</p>}
         </div>
       ) : (
@@ -231,7 +242,7 @@ export function ShareDialog({ open, onClose, item, onCreated }) {
           </p>
           <div className="mt-4 grid grid-cols-2 gap-3">
             <label className="block">
-              <span className="eyebrow">有效期</span>
+              <span className="eyebrow">有效期（时间失效）</span>
               <select className="select mt-2" value={hours} onChange={(e) => setHours(e.target.value)}>
                 <option value="0">永久</option>
                 <option value="1">1 小时</option>
@@ -240,11 +251,37 @@ export function ShareDialog({ open, onClose, item, onCreated }) {
                 <option value="720">30 天</option>
               </select>
             </label>
+            <div>
+              <label className="flex items-center gap-2 text-[12px]">
+                <input type="checkbox" checked={hasPwd} onChange={(e) => setHasPwd(e.target.checked)} />
+                需要提取码
+              </label>
+              <input
+                className="input mt-2"
+                value={password}
+                disabled={!hasPwd}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="提取码"
+              />
+            </div>
             <label className="block">
-              <span className="eyebrow">提取码（可选）</span>
-              <input className="input mt-2" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="留空则无" />
+              <span className="eyebrow">保存次数上限（0=不限）</span>
+              <input className="input mt-2" type="number" min={0} value={maxSaves} onChange={(e) => setMaxSaves(e.target.value)} />
+            </label>
+            <label className="block">
+              <span className="eyebrow">提取码校验次数（0=不限）</span>
+              <input className="input mt-2" type="number" min={0} value={maxAttempts} onChange={(e) => setMaxAttempts(e.target.value)} />
             </label>
           </div>
+          {hasPwd && password && (
+            <label className="mt-3 flex items-center gap-2 text-[12px]">
+              <input type="checkbox" checked={embedPwd} onChange={(e) => setEmbedPwd(e.target.checked)} />
+              提取码内嵌到链接（?pwd=…，打开自动填入）
+            </label>
+          )}
+          <p className="mt-3 text-[11px] text-muted">
+            失效方式：① 有效期到期 ② 保存次数用尽 ③ 提取码校验次数用尽，任一触发即链接失效。
+          </p>
           {err && <p className="mt-3 text-[12px]" style={{ color: 'var(--danger)' }}>{err}</p>}
         </>
       )}

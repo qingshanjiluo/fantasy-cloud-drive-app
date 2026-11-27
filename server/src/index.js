@@ -212,6 +212,7 @@ function userBrief(u) {
     id: u.id, email: u.email, display_name: u.display_name, is_admin: !!u.is_admin,
     tier: Number(u.tier ?? 0), role_name: role?.name || '访客', status: u.status || 'active',
     quota_bytes: userQuota(u),
+    avatar: u.avatar || null, bio: u.bio || '', real_name: u.real_name || '', website: u.website || '',
   };
 }
 
@@ -273,7 +274,7 @@ app.get('/api/roles', (req, res) => {
 });
 
 app.patch('/api/auth/profile', auth, wrap((req, res) => {
-  const { display_name, password, old_password, redeem } = req.body || {};
+  const { display_name, password, old_password, redeem, avatar, bio, real_name, website } = req.body || {};
   const me = db.prepare('SELECT * FROM users WHERE id=?').get(req.user.sub);
   if (password) {
     if (!bcrypt.compareSync(String(old_password || ''), me.password_hash)) {
@@ -286,6 +287,11 @@ app.patch('/api/auth/profile', auth, wrap((req, res) => {
   if (display_name !== undefined) {
     db.prepare('UPDATE users SET display_name=? WHERE id=?').run(String(display_name).slice(0, 40), me.id);
   }
+  // v5：头像 / 个性签名 / 基础信息
+  if (avatar !== undefined) db.prepare('UPDATE users SET avatar=? WHERE id=?').run(avatar ? String(avatar) : null, me.id);
+  if (bio !== undefined) db.prepare('UPDATE users SET bio=? WHERE id=?').run(String(bio).slice(0, 200), me.id);
+  if (real_name !== undefined) db.prepare('UPDATE users SET real_name=? WHERE id=?').run(String(real_name).slice(0, 40) || null, me.id);
+  if (website !== undefined) db.prepare('UPDATE users SET website=? WHERE id=?').run(String(website).slice(0, 120) || null, me.id);
   let redeemResult = null;
   if (redeem) {
     const code = db.prepare('SELECT * FROM redeem_codes WHERE code=?').get(String(redeem).trim().toUpperCase());
@@ -938,17 +944,18 @@ app.get('/api/folders/tree', auth, wrap((req, res) => {
 // ---------- 分享 ----------
 app.post('/api/shares', auth, wrap((req, res) => {
   const uid = req.user.sub;
-  const { target_id, expires_hours, password } = req.body || {};
+  const { target_id, expires_hours, password, max_saves, max_pwd_attempts } = req.body || {};
   const row = getOwned(uid, target_id);
   if (!row) return res.status(404).json({ error: '目标不存在' });
   const token = nanoid(14);
   const expiresAt = expires_hours ? db.prepare("SELECT datetime('now', ?) t").get(`+${Number(expires_hours)} hours`).t : null;
-  db.prepare('INSERT INTO shares (token, user_id, target_id, is_folder, password_hash, expires_at) VALUES (?,?,?,?,?,?)').run(
-    token, uid, row.id, row.is_folder ? 1 : 0, password ? bcrypt.hashSync(String(password), 8) : null, expiresAt
-  );
+  db.prepare(
+    'INSERT INTO shares (token, user_id, target_id, is_folder, password_hash, expires_at, max_saves, max_pwd_attempts) VALUES (?,?,?,?,?,?,?,?)'
+  ).run(token, uid, row.id, row.is_folder ? 1 : 0, password ? bcrypt.hashSync(String(password), 8) : null,
+    expiresAt, Math.max(0, Number(max_saves) || 0), Math.max(0, Number(max_pwd_attempts) || 0));
   db.prepare('UPDATE files SET share_count = COALESCE(share_count,0)+1 WHERE id=?').run(row.id);
   logActivity(uid, 'share', row.original_name);
-  res.json({ token, url: `/s/${token}`, expires_at: expiresAt, has_password: !!password });
+  res.json({ token, url: `/s/${token}${password ? `?pwd=${encodeURIComponent(String(password))}` : ''}`, expires_at: expiresAt, has_password: !!password });
 }));
 
 app.get('/api/shares', auth, wrap((req, res) => {
@@ -965,11 +972,34 @@ app.delete('/api/shares/:id', auth, wrap((req, res) => {
 }));
 
 // ---------- 公开分享 ----------
+function shareOwner(share) {
+  const u = db.prepare('SELECT id, display_name, email, tier, avatar, bio FROM users WHERE id=?').get(share.user_id);
+  if (!u) return null;
+  const role = db.prepare('SELECT name FROM roles WHERE tier=?').get(Number(u.tier ?? 0));
+  return {
+    name: u.display_name || u.email, avatar: u.avatar || null, bio: u.bio || '',
+    tier: Number(u.tier ?? 0), role_name: role?.name || null,
+  };
+}
+
 function publicShare(token) {
   const s = db.prepare('SELECT * FROM shares WHERE token=?').get(token);
   if (!s) return { error: 404 };
-  if (s.expires_at && new Date(s.expires_at.replace(' ', 'T') + 'Z') < new Date()) return { error: 410 };
+  if (s.expires_at && new Date(s.expires_at.replace(' ', 'T') + 'Z') < new Date()) return { error: 410, reason: '已过期' };
+  // 保存次数失效
+  if (s.max_saves > 0 && s.save_count >= s.max_saves) return { error: 410, reason: '保存次数已用完' };
+  // 提取码校验次数失效
+  if (s.max_pwd_attempts > 0 && s.pwd_attempts >= s.max_pwd_attempts) return { error: 410, reason: '提取码校验次数已用完' };
   return { share: s };
+}
+
+// 记录一次保存（下载/另存）
+function recordShareSave(share) {
+  db.prepare('UPDATE shares SET save_count = save_count + 1 WHERE id=?').run(share.id);
+}
+// 提取码校验失败计数
+function recordPwdAttempt(share) {
+  db.prepare('UPDATE shares SET pwd_attempts = pwd_attempts + 1 WHERE id=?').run(share.id);
 }
 
 // 公开目录树：递归生成（限 2000 节点），保留相对路径，与站内结构一致
@@ -1007,8 +1037,8 @@ function publicTree(share) {
 }
 
 app.get('/api/public/:token', wrap((req, res) => {
-  const { share, error } = publicShare(req.params.token);
-  if (error) return res.status(error).json({ error: error === 410 ? '分享已过期' : '分享不存在' });
+  const { share, error, reason } = publicShare(req.params.token);
+  if (error) return res.status(error).json({ error: reason || (error === 410 ? '分享已失效' : '分享不存在') });
   const tree = publicTree(share);
   if (!tree) return res.status(404).json({ error: '内容已删除' });
   res.json({
@@ -1016,15 +1046,19 @@ app.get('/api/public/:token', wrap((req, res) => {
     is_folder: !!share.is_folder,
     has_password: !!share.password_hash,
     expires_at: share.expires_at,
+    owner: shareOwner(share),
   });
 }));
 
 app.get('/api/public/:token/download', wrap((req, res) => {
-  const { share, error } = publicShare(req.params.token);
-  if (error) return res.status(error).json({ error: error === 410 ? '分享已过期' : '分享不存在' });
+  const { share, error, reason } = publicShare(req.params.token);
+  if (error) return res.status(error).json({ error: reason || (error === 410 ? '分享已失效' : '分享不存在') });
   if (share.password_hash) {
     const pwd = String(req.query.password || '');
-    if (!bcrypt.compareSync(pwd, share.password_hash)) return res.status(401).json({ error: '提取码不正确' });
+    if (!bcrypt.compareSync(pwd, share.password_hash)) {
+      recordPwdAttempt(share);
+      return res.status(401).json({ error: '提取码不正确' });
+    }
   }
   let fileId = Number(req.query.file || share.target_id);
   // 目录分享：file 可以是子目录内文件 id，校验必须是 target 的后代
@@ -1042,6 +1076,7 @@ app.get('/api/public/:token/download', wrap((req, res) => {
   if (!f || f.is_folder) return res.status(404).json({ error: '文件不存在' });
   const abs = path.join(STORAGE_DIR, f.stored_name);
   if (!fs.existsSync(abs)) return res.status(410).json({ error: '实体文件已丢失' });
+  recordShareSave(share); // 记录保存/下载次数
   if (req.query.inline === '1') {
     res.setHeader('Content-Type', f.mime || 'application/octet-stream');
     return res.sendFile(abs);
@@ -1277,7 +1312,57 @@ app.post('/api/site/contact', admin, wrap((req, res) => {
   res.json({ ok: true });
 }));
 
-app.get('/api/health', (req, res) => res.json({ ok: true, uptime: process.uptime(), version: '3.0.0' }));
+// ---------- 头像上传（用户资料） ----------
+const avatarUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => { fs.mkdirSync(path.join(STORAGE_DIR, 'avatars'), { recursive: true }); cb(null, path.join(STORAGE_DIR, 'avatars')); },
+    filename: (_req, _file, cb) => cb(null, `av-${Date.now()}-${nanoid(6)}.jpg`),
+  }),
+  limits: { fileSize: 2 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => (/^image\//.test(file.mimetype) ? cb(null, true) : cb(new Error('仅图片'))),
+});
+app.post('/api/auth/avatar', auth, avatarUpload.single('file'), wrap((req, res) => {
+  if (!req.file) return res.status(400).json({ error: '未收到图片' });
+  const url = `/avatars/${req.file.filename}`;
+  db.prepare('UPDATE users SET avatar=? WHERE id=?').run(url, req.user.sub);
+  res.json({ ok: true, avatar: url });
+}));
+app.get('/avatars/:file', (req, res) => {
+  res.sendFile(path.join(STORAGE_DIR, 'avatars', path.basename(req.params.file)));
+});
+
+// ---------- 站长消息（用户→站长 / 站长回复） ----------
+app.post('/api/messages', auth, wrap((req, res) => {
+  const { subject, body } = req.body || {};
+  if (!body || !String(body).trim()) return res.status(400).json({ error: '内容不能为空' });
+  const r = db.prepare('INSERT INTO messages (user_id, subject, body) VALUES (?,?,?)').run(req.user.sub, String(subject || '').slice(0, 80), String(body).slice(0, 2000));
+  notify(req.user.sub, 'site', '消息已提交站长', `「${subject || '反馈'}」已送达，等待回复`);
+  res.json({ ok: true, id: Number(r.lastInsertRowid) });
+}));
+app.get('/api/messages', auth, wrap((req, res) => {
+  const uid = req.user.sub;
+  const mine = db.prepare('SELECT id, subject, body, read, reply, reply_at, created_at FROM messages WHERE user_id=? ORDER BY id DESC LIMIT 50').all(uid);
+  const unread = db.prepare("SELECT COUNT(*) c FROM messages WHERE user_id=? AND (reply IS NULL OR reply='')").get(uid).c;
+  res.json({ items: mine, unread });
+}));
+// 站长侧：查看全部用户消息 + 回复
+app.get('/api/site/messages', admin, wrap((req, res) => {
+  const rows = db.prepare(
+    'SELECT m.*, u.display_name, u.email FROM messages m JOIN users u ON u.id=m.user_id ORDER BY m.id DESC LIMIT 200'
+  ).all();
+  res.json({ items: rows });
+}));
+app.post('/api/site/messages/:id/reply', admin, wrap((req, res) => {
+  const id = Number(req.params.id);
+  const m = db.prepare('SELECT * FROM messages WHERE id=?').get(id);
+  if (!m) return res.status(404).json({ error: '消息不存在' });
+  const reply = String((req.body || {}).reply || '');
+  db.prepare('UPDATE messages SET reply=?, reply_at=?, read=1 WHERE id=?').run(reply, nowIso(), id);
+  notify(m.user_id, 'site', '站长已回复你的消息', reply.slice(0, 80));
+  res.json({ ok: true });
+}));
+
+app.get('/api/health', (req, res) => res.json({ ok: true, uptime: process.uptime(), version: '3.1.0' }));
 
 // ---------- 静态托管 ----------
 const distCandidates = [path.resolve(__dirname, '..', '..', 'client', 'dist'), '/app/client/dist'];

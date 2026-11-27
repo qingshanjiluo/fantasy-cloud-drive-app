@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS shares (
   is_folder INTEGER NOT NULL DEFAULT 0,
   password_hash TEXT,
   expires_at TEXT,
+  max_saves INTEGER NOT NULL DEFAULT 0,        -- 0=不限，>0 保存次数上限
+  save_count INTEGER NOT NULL DEFAULT 0,        -- 已保存次数
+  max_pwd_attempts INTEGER NOT NULL DEFAULT 0,  -- 0=不限，>0 提取码校验次数上限
+  pwd_attempts INTEGER NOT NULL DEFAULT 0,       -- 已校验（失败）次数
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_shares_user ON shares(user_id);
@@ -86,6 +90,32 @@ CREATE INDEX IF NOT EXISTS idx_files_star ON files(user_id, starred);
 addColumn('users', 'tier', 'INTEGER DEFAULT 0');        // 身份组等级 0..10
 addColumn('users', 'status', "TEXT DEFAULT 'active'");  // active | pending | deactivated
 addColumn('users', 'last_login_at', 'TEXT');
+// ---------- v5：头像 / 个性签名 / 基础信息 + 站长消息 ----------
+addColumn('users', 'avatar', 'TEXT');                   // /branding/... 或外链
+addColumn('users', 'bio', 'TEXT');                       // 个性签名
+addColumn('users', 'real_name', 'TEXT');                // 基础信息：姓名
+addColumn('users', 'website', 'TEXT');                  // 基础信息：主页
+raw.exec(`
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,        -- 发送者
+  to_admin INTEGER NOT NULL DEFAULT 1,
+  subject TEXT,
+  body TEXT NOT NULL,
+  read INTEGER NOT NULL DEFAULT 0,
+  reply TEXT,
+  reply_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY(user_id) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_msg_user ON messages(user_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_msg_admin ON messages(to_admin, read, id DESC);
+`);
+// shares 失效计数列（兼容旧库）
+addColumn('shares', 'max_saves', 'INTEGER DEFAULT 0');
+addColumn('shares', 'save_count', 'INTEGER DEFAULT 0');
+addColumn('shares', 'max_pwd_attempts', 'INTEGER DEFAULT 0');
+addColumn('shares', 'pwd_attempts', 'INTEGER DEFAULT 0');
 raw.exec(`
 CREATE TABLE IF NOT EXISTS roles (
   tier INTEGER PRIMARY KEY,

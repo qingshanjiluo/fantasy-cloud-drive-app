@@ -13,8 +13,18 @@ export function SitePanel() {
   const load = () => {
     api.get('/api/site').then(setData).catch((e) => toast.err(e.message));
     api.get('/api/roles').then((d) => setRoles(d.items || [])).catch(() => {});
+    api.get('/api/site/messages').then((d) => setInbox(d.items || [])).catch(() => {});
   };
   useEffect(load, []);
+
+  const [inbox, setInbox] = useState([]);
+  const replyMsg = async (m) => {
+    const r = window.prompt(`回复 ${m.display_name || m.email}：`, '');
+    if (r === null) return;
+    await api.post(`/api/site/messages/${m.id}/reply`, { reply: r }).catch((e) => toast.err(e.message));
+    toast.ok('已回复');
+    load();
+  };
 
   const saveSettings = async (patch) => {
     setBusy(true);
@@ -243,6 +253,28 @@ export function SitePanel() {
               toast.ok('联系信息已保存');
             } catch (e) { toast.err(e.message); }
           }}>保存文字</button>
+        </div>
+      </section>
+
+      {/* 站长消息 */}
+      <section className="card p-5">
+        <h3 className="eyebrow">用户来信 <span className="mono text-muted">({inbox.length})</span></h3>
+        <div className="mt-3 max-h-[240px] overflow-auto">
+          {inbox.length === 0 && <p className="text-[11.5px] text-muted">暂无用户消息</p>}
+          {inbox.map((m) => (
+            <div key={m.id} className="border-b border-hair py-2.5 last:border-0">
+              <div className="flex items-center justify-between">
+                <div>
+                  <span className="text-[12.5px]">{m.display_name || m.email}</span>
+                  <span className="mono ml-2 text-[10px] text-muted">{fmtTime(m.created_at)}</span>
+                </div>
+                <button className="btn btn-ghost btn-sm" onClick={() => replyMsg(m)} disabled={!!m.reply}>{m.reply ? '已回复' : '回复'}</button>
+              </div>
+              {m.subject && <div className="text-[11.5px] text-brass">{m.subject}</div>}
+              <div className="text-[12px]">{m.body}</div>
+              {m.reply && <div className="mt-1.5 border-l-2 pl-2 text-[11.5px]" style={{ borderColor: 'var(--brass)' }}><span className="text-brass">回复：</span>{m.reply}</div>}
+            </div>
+          ))}
         </div>
       </section>
 

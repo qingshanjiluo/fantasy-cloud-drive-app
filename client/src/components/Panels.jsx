@@ -175,15 +175,65 @@ export function RoleManagePanel({ me, roles = [] }) {
   );
 }
 
-/* ---------------- 信息页（站长微信/QQ + 二维码） ---------------- */
-export function InfoPanel({ contact }) {
+/* ---------------- 信息页（站长微信/QQ + 二维码 + 给站长发消息） ---------------- */
+export function InfoPanel({ contact, onSent }) {
+  const toast = useToast();
+  const [subject, setSubject] = useState('');
+  const [body, setBody] = useState('');
+  const [msgs, setMsgs] = useState([]);
+  const [busy, setBusy] = useState(false);
   const has = contact && (contact.wechat || contact.qq || contact.wechat_qr || contact.qq_qr);
+
+  const loadMsgs = () => { api.myMessages().then((d) => setMsgs(d.items || [])).catch(() => {}); };
+  useEffect(loadMsgs, []);
+
+  const send = async () => {
+    if (!body.trim()) { toast.err('请填写内容'); return; }
+    setBusy(true);
+    try {
+      await api.sendMessage(subject.trim(), body.trim());
+      toast.ok('消息已发送给站长');
+      setSubject(''); setBody('');
+      loadMsgs();
+      onSent?.();
+    } catch (e) { toast.err(e.message); }
+    setBusy(false);
+  };
+
   return (
     <div className="max-w-[640px] space-y-6">
       <div>
         <h2 className="serif text-[22px]">信息</h2>
-        <p className="mt-1 text-[12px] text-muted">站长联系方式与二维码。</p>
+        <p className="mt-1 text-[12px] text-muted">站长联系方式、二维码与给站长发消息。</p>
       </div>
+
+      {/* 给站长发消息 */}
+      <section className="card p-6">
+        <h3 className="eyebrow">给站长发消息</h3>
+        <div className="mt-3 space-y-3">
+          <input className="input" placeholder="主题（可选）" value={subject} onChange={(e) => setSubject(e.target.value)} />
+          <textarea className="input" rows={3} placeholder="内容（反馈、建议、问题）" value={body} onChange={(e) => setBody(e.target.value)} />
+          <div className="flex justify-end"><button className="btn btn-primary" disabled={busy || !body.trim()} onClick={send}>{busy ? '发送中 ···' : '发送'}</button></div>
+        </div>
+        {msgs.length > 0 && (
+          <div className="mt-4 border-t border-hair pt-3">
+            <div className="eyebrow mb-2">我的消息</div>
+            {msgs.map((m) => (
+              <div key={m.id} className="border-b border-hair py-2 last:border-0">
+                <div className="flex items-center justify-between">
+                  <span className="text-[12.5px]">{m.subject || '反馈'}</span>
+                  <span className="mono text-[10px] text-muted">{fmtTime(m.created_at)}</span>
+                </div>
+                <p className="mt-0.5 text-[12px] text-muted">{m.body}</p>
+                {m.reply
+                  ? <div className="mt-2 border-l-2 pl-2 text-[11.5px]" style={{ borderColor: 'var(--brass)' }}><span className="text-brass">站长回复：</span>{m.reply}</div>
+                  : <div className="mt-1 text-[10.5px] text-muted">等待站长回复 ···</div>}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       {!has && <div className="card p-10 text-center text-[12px] text-muted">站长尚未填写联系信息</div>}
       {contact.wechat && (
         <section className="card flex items-center gap-5 p-6">
@@ -408,6 +458,9 @@ export function SharesPanel() {
 export function SettingsPanel({ me, roles = [], onUserChange, theme, setTheme }) {
   const toast = useToast();
   const [displayName, setDisplayName] = useState(me.display_name || '');
+  const [bio, setBio] = useState(me.bio || '');
+  const [realName, setRealName] = useState(me.real_name || '');
+  const [website, setWebsite] = useState(me.website || '');
   const [oldPwd, setOldPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
   const [redeemCode, setRedeemCode] = useState('');
@@ -416,10 +469,24 @@ export function SettingsPanel({ me, roles = [], onUserChange, theme, setTheme })
 
   const saveProfile = async () => {
     try {
-      const r = await api.patch('/api/auth/profile', { display_name: displayName });
+      const r = await api.patch('/api/auth/profile', { display_name: displayName, bio, real_name: realName, website });
       toast.ok('资料已更新');
       onUserChange(r.user);
     } catch (e) { toast.err(e.message); }
+  };
+
+  const uploadAvatar = async () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.onchange = async () => {
+      try {
+        const r = await api.uploadAvatar(input.files[0]);
+        toast.ok('头像已更新');
+        api.get('/api/auth/me').then((d) => onUserChange(d.user)).catch(() => {});
+      } catch (e) { toast.err(e.message); }
+    };
+    input.click();
   };
 
   const savePwd = async () => {
@@ -447,15 +514,28 @@ export function SettingsPanel({ me, roles = [], onUserChange, theme, setTheme })
       </div>
 
       <section className="card p-6">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center gap-4">
+          {me.avatar
+            ? <img src={me.avatar} alt="" className="h-[64px] w-[64px] rounded-full border border-hair object-cover" />
+            : <div className="grid h-[64px] w-[64px] place-items-center rounded-full border border-hair bg-brasstint text-brass"><Icon name="users" size={24} /></div>}
+          <div className="flex-1">
+            <div className="text-[14px]">{me.display_name || me.email}</div>
+            <div className="mono text-[11px] text-muted">{me.email}</div>
+            {me.bio && <div className="mt-1 text-[11.5px] text-muted">「{me.bio}」</div>}
+          </div>
+          <button className="btn btn-sm" onClick={uploadAvatar}>更换头像</button>
+        </div>
+        <div className="mt-4">
           <h3 className="eyebrow">身份组</h3>
-          <span className="mono text-[12px] text-brass">lv{me?.tier ?? 0} · {role?.name || '访客'}</span>
+          <div className="mt-2 flex items-center gap-2">
+            <span className="mono text-[13px] text-brass">lv{me?.tier ?? 0} · {role?.name || '访客'}</span>
+            <span className="mono text-[11px] text-muted">{me?.quota_bytes ? fmtSize(me.quota_bytes) : (role?.quota_bytes === 0 ? '不限' : role ? fmtSize(role.quota_bytes) : '—')}</span>
+          </div>
         </div>
-        <div className="mt-3 grid grid-cols-3 gap-3 text-[12px]">
-          <div><span className="text-muted">存储配额</span><div className="mono">{me?.quota_bytes ? fmtSize(me.quota_bytes) : (role?.quota_bytes === 0 ? '不限' : role ? fmtSize(role.quota_bytes) : '—')}</div></div>
-          <div><span className="text-muted">单文件上限</span><div className="mono">{role ? (role.max_file_bytes === 0 ? '不限' : fmtSize(role.max_file_bytes)) : '—'}</div></div>
-          <div><span className="text-muted">图床</span><div className="mono">{role ? (role.image_host === 0 ? '禁用' : role.image_host === -1 ? '不限' : `${role.image_host} 个`) : '—'}</div></div>
-        </div>
+      </section>
+
+      <section className="card p-6">
+        <h3 className="eyebrow">兑换码</h3>
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <input className="input flex-1" placeholder="输入兑换码（RV-xxxx）升级身份组" value={redeemCode} onChange={(e) => setRedeemCode(e.target.value)} />
           <button className="btn btn-primary" disabled={!redeemCode} onClick={doRedeem}>兑换升级</button>
@@ -471,6 +551,9 @@ export function SettingsPanel({ me, roles = [], onUserChange, theme, setTheme })
         <div className="mt-4 grid grid-cols-2 gap-4">
           <label><span className="text-[12px] text-muted">邮箱</span><input className="input mt-1.5" value={me.email} disabled /></label>
           <label><span className="text-[12px] text-muted">显示名</span><input className="input mt-1.5" value={displayName} onChange={(e) => setDisplayName(e.target.value)} /></label>
+          <label className="col-span-2"><span className="text-[12px] text-muted">个性签名</span><input className="input mt-1.5" value={bio} onChange={(e) => setBio(e.target.value)} placeholder="一句话介绍（分享页会展示）" /></label>
+          <label><span className="text-[12px] text-muted">姓名</span><input className="input mt-1.5" value={realName} onChange={(e) => setRealName(e.target.value)} /></label>
+          <label><span className="text-[12px] text-muted">主页</span><input className="input mt-1.5" value={website} onChange={(e) => setWebsite(e.target.value)} placeholder="https://" /></label>
         </div>
         <div className="mt-4 flex justify-end"><button className="btn" onClick={saveProfile}>保存资料</button></div>
       </section>
