@@ -2,11 +2,12 @@ import React from 'react';
 import { Icon } from '../ui.jsx';
 import { fmtSize } from '../api.js';
 
-export function UploadPanel({ uploads, onCancel, onRetry, onClose }) {
+export function UploadPanel({ uploads, onCancel, onRetry, onClose, net }) {
   if (!uploads.length) return null;
   const total = uploads.length;
   const done = uploads.filter((u) => u.status === 'done').length;
   const active = uploads.some((u) => u.status === 'uploading');
+  const reconnecting = uploads.some((u) => u.net === 'reconnect') || net?.degraded;
 
   return (
     <div className="fixed bottom-5 left-1/2 z-[105] w-[420px] -translate-x-1/2 border border-hair bg-surface shadow-s2">
@@ -16,6 +17,11 @@ export function UploadPanel({ uploads, onCancel, onRetry, onClose }) {
           <span className="text-[12.5px]">
             上传队列 <span className="mono text-muted">{done}/{total}</span>
           </span>
+          {reconnecting && (
+            <span className="flex items-center gap-1 border border-[var(--brass)] bg-[var(--brass-tint)] px-1.5 py-0.5 rounded-full text-[10px]">
+              <span className="h-1 w-1 rounded-full" style={{ background: 'var(--brass)', animation: 'pulse 1s infinite' }} />网络不稳·自动续传
+            </span>
+          )}
         </div>
         <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="收起"><Icon name="close" size={12} /></button>
       </div>

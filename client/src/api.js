@@ -1,4 +1,5 @@
 // API 客户端：统一 JSON 头、token、401 处理、上传进度
+import { waitForNet, netSnapshot } from './netStatus.js';
 const BASE = import.meta.env?.VITE_API_BASE || '';
 
 export const token = {
@@ -74,6 +75,52 @@ export const api = {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  },
+
+  // 断点续传下载：按 Range 分块拉，断网/断连自动重连从已收字节续拉（服务端 206 支持）。
+  // onProgress(pct, {received, total, speed, net}) 每块回调。断电接续=从已收字节 Range 续拉，不重头。
+  async downloadResume(url, filename, { onProgress, signal, chunk = 4 * 1024 * 1024 } = {}) {
+    const auth = token.get() ? `Authorization: Bearer ${encodeURIComponent(token.get())}` : '';
+    const u = url.includes('?') ? `${url}&r=1` : `${url}?r=1`;
+    // 首块探测 total（Content-Length）
+    let total = 0, received = 0, start = 0, netRetries = 0;
+    const t0 = Date.now();
+    const parts = [];
+    const h = { Range: `bytes=${start}-0`, 'Cache-Control': 'no-cache' };
+    if (auth) h.Authorization = `Bearer ${token.get()}`;
+    const probe = await fetch(u, { headers: h, cache: 'no-store' });
+    total = Number(probe.headers.get('Content-Length') || 0) || 0;
+    await probe.body?.cancel?.().catch(() => {});
+    while (start < total) {
+      if (signal?.aborted) throw new Error('已取消');
+      const end = Math.min(start + chunk - 1, total - 1);
+      const hh = { Range: `bytes=${start}-${end}`, 'Cache-Control': 'no-cache' };
+      if (token.get()) hh.Authorization = `Bearer ${token.get()}`;
+      try {
+        const r = await fetch(u, { headers: hh, cache: 'no-store' });
+        if (r.status !== 206 && r.status !== 200) throw new Error(`HTTP ${r.status}`);
+        const buf = await r.arrayBuffer();
+        parts.push(buf);
+        start += buf.byteLength; received = start;
+        if (onProgress) onProgress(total ? Math.min(100, Math.round((received / total) * 100)) : 0, {
+          received, total, speed: buf.byteLength / Math.max(0.3, 1), net: netSnapshot().degraded ? 'reconnect' : 'online',
+        });
+        netRetries = 0;
+      } catch (e) {
+        if (signal?.aborted) throw new Error('已取消');
+        if (netRetries++ > 60) throw new Error('下载中断：网络持续不可用');
+        if (onProgress) onProgress(total ? Math.min(100, Math.round((received / total) * 100)) : 0, { received, total, net: 'reconnect' });
+        await waitForNet(120000).catch(() => {});
+        continue; // 断电接续：从已收 start 继续 Range 续拉，不重头
+      }
+    }
+    const out = new Blob(parts);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(out);
+    a.download = filename || 'download';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    return out;
   },
 
   // 下载记录（历史）
@@ -165,7 +212,7 @@ export const api = {
           const pct = Math.min(100, Math.round((cur / file.size) * 100));
           const dt = Math.max(0.3, (Date.now() - p0.t) / 1000);
           const speed = e.loaded / dt; // 当前分片瞬时速度（并发下近似总速）
-          onProgress(pct, { speed, part: num + 1, parts: total, uid, done: uploaded });
+          onProgress(pct, { speed, part: num + 1, parts: total, uid, done: uploaded, net: netSnapshot().degraded ? 'reconnect' : 'online' });
         }
       };
       xhr.onload = () => {
@@ -178,13 +225,29 @@ export const api = {
       xhr.send(fd);
     });
 
-    // 并发池：4 片并行，其余排队
+    // 并发池：4 片并行，其余排队；分片因网络失败 → 等后端恢复后重查断点续传
     const CONC = Math.min(4, missing.length);
     const pool = [...missing];
     const running = [];
     for (let i = 0; i < CONC && pool.length; i++) running.push(sendPart(pool.shift()));
+    let netRetries = 0;
     while (running.length) {
-      const r = await Promise.race(running);
+      let r;
+      try { r = await Promise.race(running); }
+      catch (e) {
+        // 某片网络失败：清掉所有在跑，等后端恢复，重查断点重传
+        if (signal?.aborted) { await request('POST', '/api/upload/abort', { uid }, { raw: true }).catch(() => {}); throw new Error('已取消'); }
+        running.length = 0; pool.length = 0;
+        if (onProgress) onProgress(undefined, { net: 'reconnect', uid, done: uploaded });
+        if (netRetries++ > 50) throw new Error(e.message || '网络中断');
+        await waitForNet(120000).catch(() => {}); // 等恢复（超时可继续重试下一轮）
+        const st = await request('GET', `/api/upload/status?uid=${uid}`, null, { raw: true }).then((x) => x.json());
+        uploaded = st.done || 0;
+        pool.push(...(st.missing?.length ? st.missing : []));
+        running.length = 0;
+        for (let i = 0; i < CONC && pool.length; i++) running.push(sendPart(pool.shift()));
+        continue;
+      }
       running.splice(running.indexOf(r), 1);
       if (pool.length) { const n = pool.shift(); if (signal?.aborted) { await request('POST', '/api/upload/abort', { uid }, { raw: true }).catch(() => {}); throw new Error('已取消'); } running.push(sendPart(n)); }
     }

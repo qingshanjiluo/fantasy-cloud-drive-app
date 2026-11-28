@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, fmtSize, fmtTime, token } from './api.js';
 import { applyBrand, wireBrandEvents, brand, useBrand } from './brand.js';
 import { CropDialog } from './components/CropDialog.jsx';
+import { useNetStatus } from './netStatus.js';
 
 /* 错误边界：单个视图渲染崩溃不拖垮整站（防黑屏） */
 class ViewBoundary extends React.Component {
@@ -105,6 +106,8 @@ function Shell() {
   const [mobileNav, setMobileNav] = useState(false);
   const [preview, setPreview] = useState(null);
   const [uploads, setUploads] = useState([]);
+  const [dlState, setDlState] = useState(null); // { name, pct, received, total, net }
+  const net = useNetStatus();
   const [showUploads, setShowUploads] = useState(false);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderParent, setNewFolderParent] = useState(null);
@@ -263,7 +266,7 @@ function Shell() {
             zone: zone === 'short' ? 'short' : 'long',
             ttl: zone === 'short' ? ttl : null,
             signal: job.controller.signal,
-            onProgress: (pct, meta) => patch(job.id, { progress: pct, speed: meta.speed, part: meta.part, parts: meta.parts, uid: meta.uid }),
+            onProgress: (pct, meta) => patch(job.id, { progress: pct ?? undefined, speed: meta.speed ?? 0, part: meta.part, parts: meta.parts, uid: meta.uid, net: meta.net || 'online' }),
           });
         } else {
           const fd = new FormData();
@@ -362,8 +365,18 @@ function Shell() {
   }, [zone, ttl, parent]);
 
   const download = async (it) => {
-    try { await api.download(`/api/files/${it.id}/download`, it.original_name); }
-    catch (e) { toast.err(e.message); }
+    if (it.is_folder) { zipDownload([it.id]); return; }
+    setDlState({ name: it.original_name, pct: 0, received: 0, total: it.size, net: 'online' });
+    try {
+      await api.downloadResume(`/api/files/${it.id}/download`, it.original_name, {
+        onProgress: (pct, m) => setDlState({ name: it.original_name, pct, received: m.received, total: m.total, net: m.net }),
+      });
+      toast.ok(`已下载 ${it.original_name}`);
+      setDlState(null);
+    } catch (e) {
+      toast.err(e.message);
+      setDlState((s) => s && { ...s, net: 'error', err: e.message });
+    }
   };
   const zipDownload = async (ids) => {
     try {
@@ -694,6 +707,22 @@ function Shell() {
           )}
           <div className="flex items-center gap-2 sm:gap-3">
             <button className="btn btn-ghost btn-sm -ml-1 p-1 lg:hidden" aria-label="导航" onClick={() => setMobileNav(true)}><Icon name="list" size={16} /></button>
+            {/* 网络状态 + 下载进度 */}
+            <div className="ml-auto flex items-center gap-2 text-[11px]">
+              {(net.degraded || dlState?.net === 'reconnect') && (
+                <span className="flex items-center gap-1 border border-[var(--brass)] bg-[var(--brass-tint)] px-2 py-0.5 rounded-full" title="网络不稳定，上传/下载自动断点续传">
+                  <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--brass)', animation: 'pulse 1s infinite' }} />
+                  {dlState?.net === 'reconnect' ? '重连中…' : '网络不稳 · 断点续传'}
+                </span>
+              )}
+              {dlState && (
+                <span className="mono flex items-center gap-1.5">
+                  <span className="text-muted">{dlState.pct}%</span>
+                  <span className="inline-block h-1 w-16 overflow-hidden rounded-full bg-[var(--hair)]"><span className="block h-full bg-[var(--brass)]" style={{ width: `${dlState.pct}%` }} /></span>
+                  {dlState.total ? `${(dlState.received / 1048576).toFixed(1)}/${(dlState.total / 1048576).toFixed(1)}M` : '下载中'}
+                </span>
+              )}
+            </div>
             <div className="relative max-w-[420px] flex-1">
               <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted"><Icon name="search" size={14} /></span>
               <input
@@ -981,6 +1010,7 @@ function Shell() {
           runJobs([job]);
         }}
         onClose={() => setShowUploads(false)}
+        net={net}
       />
 
       <NewFolderDialog open={newFolderOpen} onClose={() => setNewFolderOpen(false)} onCreate={(name) => createFolder(name, newFolderParent)} zone={zone} ttl={ttl} parentName={newFolderParent ? '指定目录' : '当前位置'} />
