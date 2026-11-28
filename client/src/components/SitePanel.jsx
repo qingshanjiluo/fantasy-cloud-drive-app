@@ -290,6 +290,19 @@ export function SitePanel() {
               <option value="4">lv4 资深</option>
             </select>
           </label>
+          <label><span className="text-[11px] text-muted">网站主色</span>
+            <div className="mt-1 flex items-center gap-2">
+              <input className="input w-[80px]" type="color" value={draft.site_accent || '#b08d57'} onChange={(e) => setK('site_accent', e.target.value)} />
+              <input className="input w-[90px]" value={draft.site_accent || ''} onChange={(e) => setK('site_accent', e.target.value)} placeholder="#b08d57" />
+              {draft.site_accent && <button className="btn btn-ghost btn-sm" onClick={() => setK('site_accent', '')}>重置</button>}
+            </div>
+          </label>
+          <label><span className="text-[11px] text-muted">背景图透明度（低=更透明，logo/卡片可见）</span>
+            <div className="mt-1 flex items-center gap-2">
+              <input type="range" min="0" max="100" value={draft.bg_opacity ?? 40} onChange={(e) => setK('bg_opacity', e.target.value)} style={{ width: 140 }} />
+              <span className="mono text-[11px] text-muted">{draft.bg_opacity ?? 40}%</span>
+            </div>
+          </label>
           <label className="col-span-2"><span className="text-[11px] text-muted">公告栏文字（可空）</span>
             <input className="input mt-1" value={draft.announcement_text || ''} onChange={(e) => setK('announcement_text', e.target.value)} placeholder="顶栏/登录页滚动公告" /></label>
           <label className="col-span-2"><span className="text-[11px] text-muted">登录弹窗文案（可空）</span>

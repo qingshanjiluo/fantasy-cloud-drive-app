@@ -5,6 +5,27 @@ import { api } from './api.js';
 
 export const brand = { data: null };
 
+// 色相工具：加深/加淡 hex 色
+function hexToRgb(h) {
+  const m = (h || '').replace('#', '');
+  const f = m.length === 3 ? m.split('').map((c) => c + c).join('') : m;
+  const n = parseInt(f, 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+function rgbToHex(r, g, b) {
+  const c = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
+  return '#' + c(r) + c(g) + c(b);
+}
+function shade(hex, pct) { // pct -100..100（负=加深）
+  const { r, g, b } = hexToRgb(hex);
+  const t = pct < 0 ? 0 : 255, p = Math.abs(pct) / 100;
+  return rgbToHex(r + (t - r) * p, g + (t - g) * p, b + (t - b) * p);
+}
+function tint(hex, a) { // 与白混合 a(0..1)
+  const { r, g, b } = hexToRgb(hex);
+  return rgbToHex(r + (255 - r) * a, g + (255 - g) * a, b + (255 - b) * a);
+}
+
 export async function applyBrand() {
   try {
     const b = await api.branding();
@@ -21,6 +42,16 @@ export async function applyBrand() {
     r.setProperty('--fcd-bg-files', b.bg_files ? `url(${b.bg_files})` : '');
     r.setProperty('--fcd-login-img', b.login_image || '');
     r.setProperty('--fcd-background', b.background ? `url(${b.background})` : '');
+    // 网站主色（覆盖 --brass 系列，深浅主题都生效）
+    if (b.site_accent) {
+      r.setProperty('--brass', b.site_accent);
+      r.setProperty('--brass-deep', shade(b.site_accent, -18));
+      r.setProperty('--brass-tint', tint(b.site_accent, 0.12));
+    } else {
+      r.removeProperty('--brass'); r.removeProperty('--brass-deep'); r.removeProperty('--brass-tint');
+    }
+    // 背景图透明度（让 logo/卡片可见，默认 40%）
+    r.setProperty('--fcd-bg-opacity', String(Math.max(0, Math.min(100, Number(b.bg_opacity) || 40))) + '%');
   } catch { /* 忽略 */ }
 }
 

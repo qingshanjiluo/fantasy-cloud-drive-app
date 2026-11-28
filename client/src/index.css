@@ -44,15 +44,25 @@ html, body, #root { height: 100%; }
 body {
   margin: 0;
   background-color: var(--ivory);
-  background-image: var(--fcd-bg-global);
-  background-size: cover;
-  background-attachment: fixed;
   color: var(--ink);
   font-family: Inter, 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
   font-size: 14px;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  position: relative;
+}
+/* 全局背景图：独立覆盖层，透明度可调（--fcd-bg-opacity），不影响前景卡片/logo */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background-image: var(--fcd-bg-global);
+  background-size: cover;
+  background-position: center;
+  opacity: var(--fcd-bg-opacity, 40%);
+  pointer-events: none;
 }
 
 .serif { font-family: 'Noto Serif SC', 'Songti SC', Georgia, 'Times New Roman', serif; }
