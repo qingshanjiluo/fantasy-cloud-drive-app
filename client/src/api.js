@@ -1,5 +1,5 @@
 // API 客户端：统一 JSON 头、token、401 处理、上传进度
-import { waitForNet, netSnapshot } from './netStatus.js';
+import { waitForNet, netSnapshot, transferBegin, transferEnd } from './netStatus.js';
 const BASE = import.meta.env?.VITE_API_BASE || '';
 
 export const token = {
@@ -77,41 +77,65 @@ export const api = {
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   },
 
-  // 断点续传下载：按 Range 分块拉，断网/断连自动重连从已收字节续拉（服务端 206 支持）。
-  // onProgress(pct, {received, total, speed, net}) 每块回调。断电接续=从已收字节 Range 续拉，不重头。
-  async downloadResume(url, filename, { onProgress, signal, chunk = 4 * 1024 * 1024 } = {}) {
-    const auth = token.get() ? `Authorization: Bearer ${encodeURIComponent(token.get())}` : '';
-    const u = url.includes('?') ? `${url}&r=1` : `${url}?r=1`;
-    // 首块探测 total（Content-Length）
-    let total = 0, received = 0, start = 0, netRetries = 0;
-    const t0 = Date.now();
+  // 断点续传下载：正常网络=一个连续流(最快,不断块)；仅断连时从已收字节 Range 续拉(不重头)。
+  // 用流式 ReadableStream 边读边累计，避免整包卡死；onProgress(pct,{received,total,speed,net}) 持续回调。
+  async downloadResume(url, filename, { onProgress, signal, chunk = 8 * 1024 * 1024 } = {}) {
+    transferBegin();
+    try {
+    const u = url; // 已含 ?t= 或调用方会拼
+    const mkHeaders = (range) => { const h = { 'Cache-Control': 'no-cache' }; if (token.get()) h.Authorization = `Bearer ${token.get()}`; if (range) h.Range = range; return h; };
+    const total0 = (async () => { // 探测 total
+      const p = await fetch(u, { headers: mkHeaders('bytes=0-0'), cache: 'no-store' });
+      const cr = p.headers.get('Content-Range'); // bytes 0-0/TOTAL
+      await p.body?.cancel?.().catch(() => {});
+      if (cr) return Number(cr.split('/')[1]) || 0;
+      return Number(p.headers.get('Content-Length') || 0);
+    })();
+    let total = await total0;
+    let received = 0, lastT = Date.now(), lastBytes = 0;
     const parts = [];
-    const h = { Range: `bytes=${start}-0`, 'Cache-Control': 'no-cache' };
-    if (auth) h.Authorization = `Bearer ${token.get()}`;
-    const probe = await fetch(u, { headers: h, cache: 'no-store' });
-    total = Number(probe.headers.get('Content-Length') || 0) || 0;
-    await probe.body?.cancel?.().catch(() => {});
-    while (start < total) {
+    let netRetries = 0;
+    while (true) {
       if (signal?.aborted) throw new Error('已取消');
-      const end = Math.min(start + chunk - 1, total - 1);
-      const hh = { Range: `bytes=${start}-${end}`, 'Cache-Control': 'no-cache' };
-      if (token.get()) hh.Authorization = `Bearer ${token.get()}`;
+      const range = received === 0 ? undefined : `bytes=${received}-${total ? total - 1 : ''}`;
       try {
-        const r = await fetch(u, { headers: hh, cache: 'no-store' });
-        if (r.status !== 206 && r.status !== 200) throw new Error(`HTTP ${r.status}`);
-        const buf = await r.arrayBuffer();
-        parts.push(buf);
-        start += buf.byteLength; received = start;
-        if (onProgress) onProgress(total ? Math.min(100, Math.round((received / total) * 100)) : 0, {
-          received, total, speed: buf.byteLength / Math.max(0.3, 1), net: netSnapshot().degraded ? 'reconnect' : 'online',
-        });
+        const r = await fetch(u, { headers: mkHeaders(range), cache: 'no-store', signal });
+        if (r.status !== 200 && r.status !== 206) throw new Error(`HTTP ${r.status}`);
+        if (!total) total = Number(r.headers.get('Content-Length') || (r.status === 206 ? 0 : 0)) || 0;
+        const reader = r.body?.getReader();
+        if (!reader) { // 无流（小文件直接 arrayBuffer）
+          const buf = await r.arrayBuffer();
+          parts.push(buf); received += buf.byteLength;
+        } else {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength) { parts.push(value); received += value.byteLength; }
+            const now = Date.now();
+            if (now - lastT > 300) {
+              const speed = (received - lastBytes) / Math.max(0.3, (now - lastT) / 1000);
+              lastBytes = received; lastT = now;
+              onProgress?.(total ? Math.min(100, Math.round((received / total) * 100)) : 0, {
+                received, total, speed, net: netSnapshot().degraded ? 'reconnect' : 'online',
+              });
+            }
+          }
+        }
+        // 一段流正常读完
+        onProgress?.(total ? Math.min(100, Math.round((received / total) * 100)) : 100, { received, total, net: netSnapshot().degraded ? 'reconnect' : 'online' });
+        if (total && received >= total) break; // 完成
+        if (!total) break;
         netRetries = 0;
+        // 流没读满 total（可能中途断）→ 续拉
+        continue;
       } catch (e) {
-        if (signal?.aborted) throw new Error('已取消');
-        if (netRetries++ > 60) throw new Error('下载中断：网络持续不可用');
-        if (onProgress) onProgress(total ? Math.min(100, Math.round((received / total) * 100)) : 0, { received, total, net: 'reconnect' });
-        await waitForNet(120000).catch(() => {});
-        continue; // 断电接续：从已收 start 继续 Range 续拉，不重头
+        if (signal?.aborted || e.name === 'AbortError') throw new Error('已取消');
+        // 断连：已收 received 字节保留，等网恢复从 received Range 续拉
+        netRetries++;
+        onProgress?.(total ? Math.min(100, Math.round((received / total) * 100)) : 0, { received, total, net: 'reconnect' });
+        if (netRetries > 80) throw new Error('下载中断：网络持续不可用');
+        await waitForNet(15000).catch(() => {}); // 短等，不挂死
+        continue; // 断电接续：从已收 received 续拉
       }
     }
     const out = new Blob(parts);
@@ -121,6 +145,9 @@ export const api = {
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     return out;
+    } finally {
+      transferEnd();
+    }
   },
 
   // 下载记录（历史）
@@ -182,6 +209,8 @@ export const api = {
 
   // 分片断点续传：file >= 20MB 自动走分片通道
   async uploadChunked(file, { onProgress, signal, parent_id, zone = 'long', ttl, name } = {}) {
+    transferBegin();
+    try {
     const initBody = { name: name || file.name, size: file.size, mime: file.type || 'application/octet-stream', parent_id, zone, ttl };
     const init = await request('POST', '/api/upload/init', initBody, { raw: true }).then((r) => r.json());
     const uid = init.uid;
@@ -257,6 +286,9 @@ export const api = {
     if (!done.ok) throw new Error(done.error || '合并失败');
     if (onProgress) onProgress(100, { speed: 0, part: total, parts: total, uid });
     return done;
+    } finally {
+      transferEnd();
+    }
   },
 
   // 小文件直传（保持原通道）

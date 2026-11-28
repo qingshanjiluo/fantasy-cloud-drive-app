@@ -11,28 +11,38 @@ let online = typeof navigator !== 'undefined' ? navigator.onLine : true;
 let reachable = true; // 心跳结果
 let heartbeat = null;
 let hbStarted = false;
+let activeTransfers = 0; // 活跃上传/下载任务数（>0 才跑心跳，空闲不 poll 不抢带宽）
 
 function emit() { listeners.forEach((l) => l({ online, reachable, degraded: online && !reachable })); }
+
+async function tick() {
+  // 空闲（无任务）不主动 poll：避免心跳抢带宽拖慢下载；仅靠 online/offline 事件
+  if (activeTransfers <= 0) return;
+  const prev = reachable;
+  if (navigator.onLine) {
+    try {
+      const ctl = new AbortController();
+      const to = setTimeout(() => ctl.abort(), 5000);
+      const r = await fetch('/api/health', { method: 'GET', cache: 'no-store', signal: ctl.signal });
+      clearTimeout(to);
+      reachable = r.ok;
+    } catch { reachable = false; }
+  } else {
+    reachable = false;
+  }
+  if (prev !== reachable) emit();
+}
+
+export function setTransferActive(n) { activeTransfers = Math.max(0, n); }
+export function transferBegin() { activeTransfers++; tick(); }
+export function transferEnd() { activeTransfers = Math.max(0, activeTransfers - 1); if (activeTransfers === 0) reachable = true; }
 
 function ensureHeartbeat() {
   if (hbStarted || typeof fetch === 'undefined') return;
   hbStarted = true;
-  const tick = async () => {
-    const prev = reachable;
-    if (navigator.onLine) {
-      try {
-        const r = await fetch('/api/health', { method: 'GET', cache: 'no-store' });
-        reachable = r.ok;
-      } catch { reachable = false; }
-    } else {
-      reachable = false;
-    }
-    if (prev !== reachable) emit();
-  };
-  heartbeat = setInterval(tick, 8000);
-  tick();
-  window.addEventListener('online', () => { online = true; tick(); });
-  window.addEventListener('offline', () => { online = false; emit(); });
+  heartbeat = setInterval(tick, 4000); // 仅活跃任务时 tick 才真正 poll
+  window.addEventListener('online', () => { online = true; reachable = true; emit(); });
+  window.addEventListener('offline', () => { online = false; reachable = false; emit(); });
 }
 
 export function useNetStatus() {
@@ -54,11 +64,11 @@ export function onNetStatus(fn) {
   return () => listeners.delete(fn);
 }
 export function netSnapshot() { return { online, reachable, degraded: online && !reachable }; }
-// 等待网络/后端恢复（超时则抛）
-export function waitForNet(timeoutMs = 120000) {
+// 等待网络恢复：优先等 navigator.onLine 回 true（快），可达性不强求（弱网心跳慢也不挂死）
+export function waitForNet(timeoutMs = 15000) {
+  if (online) return Promise.resolve(); // 浏览器有网即可续传，后端可达性不阻塞
   return new Promise((resolve, reject) => {
-    if (online && reachable) return resolve();
     const timer = setTimeout(() => { un(); reject(new Error('等待网络恢复超时')); }, timeoutMs);
-    const un = onNetStatus((s) => { if (s.online && s.reachable) { clearTimeout(timer); un(); resolve(); } });
+    const un = onNetStatus((s) => { if (s.online) { clearTimeout(timer); un(); resolve(); } });
   });
 }
