@@ -66,6 +66,22 @@ function contentDisposition(disposition, name) {
   return `${disposition}; filename="${ascii}"; filename*=UTF-8''${enc}`;
 }
 
+// multer multipart 的 filename 默认按 Latin-1 解码 → 中文变 mojibake（Ã. å æ ä ¼ ...）。
+// 判据：字符串含任何 U+0080–U+00FF（latin1 高位字节，真中文文件名不会出现这些孤字节）
+// 就按 latin1→utf8 round-trip 还原；结果不含替换字符 U+FFFD 才采信，否则保留原值。
+function fixMojibake(s) {
+  const str = String(s || '');
+  if (!str) return str;
+  if (!/[\u0080-\u00FF]/.test(str)) return str; // 无 latin1 高位字节（正常中文/ASCII），原样
+  try {
+    const buf = Buffer.from(str, 'latin1');
+    const fixed = buf.toString('utf8');
+    if (fixed && !fixed.includes('\uFFFD')) return fixed;
+    return str;
+  } catch { return str; }
+}
+
+
 function fmtBytes(n) {
   if (!n || n < 0) return '不限';
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -409,7 +425,7 @@ app.post('/api/upload/init', auth, wrap((req, res) => {
   const partSize = 32 * 1024 * 1024;
   const uidStr = nanoid(16);
   db.prepare('INSERT INTO uploads (uid, user_id, name, mime, total, part_size, parent_id, zone, ttl) VALUES (?,?,?,?,?,?,?,?,?)').run(
-    uidStr, uid, safeName(name), mime || 'application/octet-stream', total, partSize,
+    uidStr, uid, safeName(fixMojibake(name)), mime || 'application/octet-stream', total, partSize,
     parent_id === null || parent_id === '' ? null : Number(parent_id), zone === 'short' ? 'short' : 'long', ttl
   );
   const parts = Math.ceil(total / partSize);
@@ -528,7 +544,7 @@ const TTL_MAP = { '1h': '+1 hours', '1d': '+1 days', '7d': '+7 days', '30d': '+3
 function ensureFolderPath(userId, parts, zone) {
   let parent = null;
   for (const raw of parts) {
-    const name = safeName(raw);
+    const name = safeName(fixMojibake(raw));
     if (!name || name === '.') continue;
     const found = db.prepare(
       'SELECT id FROM files WHERE user_id=? AND is_folder=1 AND deleted_at IS NULL AND original_name=? AND ' +
@@ -600,7 +616,7 @@ app.post('/api/files', auth, upload.array('files', 50), wrap((req, res) => {
     const norm = rel.replace(/\\/g, '/');
     const dirParts = norm.split('/').slice(0, -1);
     const targetParent = dirParts.length ? ensureFolderPath(uid, dirParts, zone) : parent;
-    const cleanName = safeName(f.originalname);
+    const cleanName = safeName(fixMojibake(f.originalname));
     const stored = `${nanoid(16)}-${cleanName}`;
     fs.writeFileSync(path.join(STORAGE_DIR, stored), f.buffer);
     const mime = f.mimetype || 'application/octet-stream';
