@@ -33,6 +33,7 @@ const paths = {
   moon: 'M12.5 9.5A5.5 5.5 0 0 1 6.5 3.5a5.5 5.5 0 1 0 6 6z',
   eye: 'M1.8 8S4 4.2 8 4.2 14.2 8 14.2 8S12 11.8 8 11.8 1.8 8 1.8 8zM8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
   logo: 'M3 4.5h10v8H3zM3 7h10M6 4.5V3M10 4.5V3',
+  crop: 'M4 1h7v2H2v7h2V4m0 0h9v9H9v-2',
 };
 
 export function Icon({ name, size = 16, className = '', strokeWidth = 1.4, filled = false }) {

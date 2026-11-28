@@ -96,6 +96,7 @@ addColumn('users', 'bio', 'TEXT');                       // 个性签名
 addColumn('users', 'real_name', 'TEXT');                // 基础信息：姓名
 addColumn('users', 'website', 'TEXT');                  // 基础信息：主页
 addColumn('invites', 'target_tier', 'INTEGER DEFAULT 0'); // 邀请码权限（注册后身份组 lv0-10）
+addColumn('roles', 'trash_days', 'INTEGER NOT NULL DEFAULT 30'); // 回收站保留天数（按身份组）
 raw.exec(`
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -127,6 +128,7 @@ CREATE TABLE IF NOT EXISTS roles (
   max_file_bytes INTEGER NOT NULL,
   upload_speed INTEGER NOT NULL,                -- KB/s，0=不限
   download_speed INTEGER NOT NULL,
+  trash_days INTEGER NOT NULL DEFAULT 30,        -- 回收站保留天数（按身份组）
   image_host INTEGER NOT NULL,                  -- 图床配额（个），0=禁用
   share_limit INTEGER NOT NULL,
   can_manage INTEGER NOT NULL DEFAULT 0,
@@ -233,32 +235,32 @@ setDefaults('site_qq_qr', '');        // QQ 二维码 URL
 setDefaults('site_site_notice', '');   // 登录弹窗文案
 
 // 预置 lv0–lv10 十档身份组（缺档补齐，已有不覆盖）
-// 单位：quota=max_file_bytes 的倍数基准 → 下面 quota 单位 MB，up/dl 单位 KB/s（-1=不限）；img/share 个数（-1=不限，0=禁用）
+// 单位：quota 单位 MB，up/dl 单位 KB/s（-1=不限）；img/share 个数（-1=不限，0=禁用）；td=回收站保留天数
 // lv0 访客：防刷号，全部 0（禁上传、禁图床、禁分享、禁短存）
 const TIERS = [
-  { tier: 0,  name: '访客',  quota_mb: 0,    short: 0, ttl: 1,  maxf_mb: 0,    up: 0,    dl: 0,    img: 0,  share: 0,  admin: 0, act: 0 },
-  { tier: 1,  name: '新人',  quota_mb: 125,  short: 1, ttl: 7,  maxf_mb: 50,   up: 100,  dl: 100,  img: 10, share: 5,  admin: 0, act: 1 },
-  { tier: 2,  name: '成员',  quota_mb: 526,  short: 1, ttl: 30, maxf_mb: 100,  up: 1024, dl: 2048, img: 20, share: 10, admin: 0, act: 1 },
-  { tier: 3,  name: '进阶',  quota_mb: 1024, short: 1, ttl: 30, maxf_mb: 256,  up: 2048, dl: 3584, img: 50, share: 20, admin: 0, act: 1 },
-  { tier: 4,  name: '资深',  quota_mb: 5120, short: 1, ttl: 30, maxf_mb: 512,  up: 5120, dl: 5120, img: 100, share: 40, admin: 0, act: 1 },
-  { tier: 5,  name: '专家',  quota_mb: 10240, short: 1, ttl: 30, maxf_mb: 1024, up: 2048, dl: 5120, img: 300, share: 80, admin: 0, act: 1 },
-  { tier: 6,  name: '大师',  quota_mb: 20480, short: 1, ttl: 30, maxf_mb: 2048, up: 3072, dl: 5120, img: 500, share: 150, admin: 0, act: 1 },
-  { tier: 7,  name: '宗师',  quota_mb: 51200, short: 1, ttl: 30, maxf_mb: 5120, up: 4096, dl: 5120, img: 800, share: 300, admin: 0, act: 1 },
-  { tier: 8,  name: '尊者',  quota_mb: 102400, short: 1, ttl: 30, maxf_mb: 0, up: -1, dl: -1, img: -1, share: -1, admin: 1, act: 1 },
-  { tier: 9,  name: '圣者',  quota_mb: 204800, short: 1, ttl: 30, maxf_mb: 0, up: -1, dl: -1, img: -1, share: -1, admin: 1, act: 1 },
-  { tier: 10, name: '至尊',  quota_mb: 0,    short: 1, ttl: 30, maxf_mb: 0,  up: -1,  dl: -1,  img: -1, share: -1, admin: 1, act: 1 },
+  { tier: 0,  name: '访客',  quota_mb: 0,    short: 0, ttl: 1,  maxf_mb: 0,    up: 0,     dl: 0,     img: 0,  share: 0,  admin: 0, act: 0, td: 3 },
+  { tier: 1,  name: '新人',  quota_mb: 125,  short: 1, ttl: 7,  maxf_mb: 50,   up: 51200, dl: 51200, img: 10, share: 5,  admin: 0, act: 1, td: 7 },
+  { tier: 2,  name: '成员',  quota_mb: 526,  short: 1, ttl: 30, maxf_mb: 100,  up: 51200, dl: 51200, img: 20, share: 10, admin: 0, act: 1, td: 14 },
+  { tier: 3,  name: '进阶',  quota_mb: 1024, short: 1, ttl: 30, maxf_mb: 256,  up: 51200, dl: 51200, img: 50, share: 20, admin: 0, act: 1, td: 30 },
+  { tier: 4,  name: '资深',  quota_mb: 5120, short: 1, ttl: 30, maxf_mb: 512,  up: 51200, dl: 51200, img: 100, share: 40, admin: 0, act: 1, td: 30 },
+  { tier: 5,  name: '专家',  quota_mb: 10240, short: 1, ttl: 30, maxf_mb: 1024, up: 51200, dl: 51200, img: 300, share: 80, admin: 0, act: 1, td: 60 },
+  { tier: 6,  name: '大师',  quota_mb: 20480, short: 1, ttl: 30, maxf_mb: 2048, up: 51200, dl: 51200, img: 500, share: 150, admin: 0, act: 1, td: 90 },
+  { tier: 7,  name: '宗师',  quota_mb: 51200, short: 1, ttl: 30, maxf_mb: 5120, up: 51200, dl: 51200, img: 800, share: 300, admin: 0, act: 1, td: 90 },
+  { tier: 8,  name: '尊者',  quota_mb: 102400, short: 1, ttl: 30, maxf_mb: 0, up: -1, dl: -1, img: -1, share: -1, admin: 1, act: 1, td: 180 },
+  { tier: 9,  name: '圣者',  quota_mb: 204800, short: 1, ttl: 30, maxf_mb: 0, up: -1, dl: -1, img: -1, share: -1, admin: 1, act: 1, td: 365 },
+  { tier: 10, name: '至尊',  quota_mb: 0,    short: 1, ttl: 30, maxf_mb: 0,  up: -1,  dl: -1,  img: -1, share: -1, admin: 1, act: 1, td: 365 },
 ];
 // 新库：INSERT；老库：UPDATE 覆盖到新值
 {
   const insRole = raw.prepare(
-    'INSERT OR IGNORE INTO roles (tier, name, quota_bytes, short_zone, short_max_ttl, max_file_bytes, upload_speed, download_speed, image_host, share_limit, can_manage, can_activity) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)'
+    'INSERT OR IGNORE INTO roles (tier, name, quota_bytes, short_zone, short_max_ttl, max_file_bytes, upload_speed, download_speed, trash_days, image_host, share_limit, can_manage, can_activity) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)'
   );
-  for (const t of TIERS) insRole.run(t.tier, t.name, t.quota_mb * 1048576, t.short, t.ttl, t.maxf_mb * 1048576, t.up < 0 ? -1 : t.up * 1024, t.dl < 0 ? -1 : t.dl * 1024, t.img, t.share, t.admin, t.act);
+  for (const t of TIERS) insRole.run(t.tier, t.name, t.quota_mb * 1048576, t.short, t.ttl, t.maxf_mb * 1048576, t.up < 0 ? -1 : t.up * 1024, t.dl < 0 ? -1 : t.dl * 1024, t.td, t.img, t.share, t.admin, t.act);
 }
 // 迁移：更新已存在的 roles 到新值（INSERT OR IGNORE 不会覆盖）
 {
   const upRole = raw.prepare(
-    'UPDATE roles SET name=?, quota_bytes=?, short_zone=?, short_max_ttl=?, max_file_bytes=?, upload_speed=?, download_speed=?, image_host=?, share_limit=?, can_manage=?, can_activity=? WHERE tier=?'
+    'UPDATE roles SET name=?, quota_bytes=?, short_zone=?, short_max_ttl=?, max_file_bytes=?, upload_speed=?, download_speed=?, trash_days=?, image_host=?, share_limit=?, can_manage=?, can_activity=? WHERE tier=?'
   );
   for (const t of TIERS) {
     const speed = (kb) => (kb < 0 ? -1 : kb * 1024); // -1=不限；KB/s → 字节/s
@@ -270,6 +272,7 @@ const TIERS = [
       t.maxf_mb * 1048576,
       speed(t.up),
       speed(t.dl),
+      t.td,
       t.img,
       t.share,
       t.admin,

@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, fmtSize, fmtTime, token } from './api.js';
+import { applyBrand, wireBrandEvents, brand, useBrand } from './brand.js';
+import { CropDialog } from './components/CropDialog.jsx';
 
 /* 错误边界：单个视图渲染崩溃不拖垮整站（防黑屏） */
 class ViewBoundary extends React.Component {
@@ -61,6 +63,7 @@ function imageHostItems(item, publicBase) {
 function Shell() {
   const toast = useToast();
   const confirm = useConfirm();
+  const b = useBrand();
 
   const [user, setUser] = useState(null);
   const [roles, setRoles] = useState([]);
@@ -119,6 +122,29 @@ function Shell() {
   const [msgsUnread, setMsgsUnread] = useState(0);
 
   const fileInput = useRef(null);
+  const cropInput = useRef(null);
+  const [cropQueue, setCropQueue] = useState([]);   // 待裁剪图片队列
+  const [cropped, setCropped] = useState([]);        // 已裁剪结果
+  const cropFile = cropQueue[0];
+  const onCropDone = (file) => {
+    const next = [...cropped, file];
+    setCropped(next);
+    setCropQueue((q) => q.slice(1));
+    if (cropQueue.length <= 1) {
+      // 队列清空：把已裁剪的入上传
+      if (next.length) pushUploads(next.map((f) => ({ file: f, relPath: null })));
+      setCropped([]);
+    }
+  };
+  const onCropSkip = () => {
+    // 跳过当前（原样入队），继续下一张
+    setCropped((c) => [...c, cropFile]);
+    setCropQueue((q) => q.slice(1));
+    if (cropQueue.length <= 1) {
+      pushUploads(cropped.concat(cropFile).map((f) => ({ file: f, relPath: null })));
+      setCropped([]);
+    }
+  };
   const folderInput = useRef(null);
 
   useEffect(() => {
@@ -358,7 +384,7 @@ function Shell() {
     if (!ids?.length) return;
     const ok = await confirm({
       title: view === 'trash' ? '彻底删除' : '移入回收站',
-      message: view === 'trash' ? `将永久删除 ${ids.length} 项，不可恢复。` : `将把 ${ids.length} 项移入回收站（30 天后自动清除）。`,
+      message: view === 'trash' ? `将永久删除 ${ids.length} 项，不可恢复。` : `将把 ${ids.length} 项移入回收站（按你的身份组保留天数自动清除）。`,
       danger: true, confirmText: '确认',
     });
     if (!ok) return;
@@ -518,7 +544,7 @@ function Shell() {
       <aside className={`fixed left-0 top-0 z-[120] h-screen w-[260px] flex-none flex-col overflow-y-auto border-r border-hair bg-surface px-4 py-5 transition-transform lg:sticky lg:z-auto lg:w-[248px] lg:translate-x-0 ${mobileNav ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}>
         <div className="flex items-center justify-between lg:justify-start">
           <div className="flex items-center gap-2.5 px-2">
-            {user.logo ? <img src={user.logo} alt="" className="h-[18px] w-[18px]" /> : <span className="text-brass"><Icon name="logo" size={17} /></span>}
+            {b.logo ? <img src={b.logo} alt="" className="h-[18px] w-[18px] object-contain" /> : <span className="text-brass"><Icon name="logo" size={17} /></span>}
             <div>
               <div className="serif text-[15px] leading-none">幻想云盘</div>
               <div className="eyebrow mt-1">Fantasy Cloud</div>
@@ -699,9 +725,14 @@ function Shell() {
                   <button className="btn btn-primary" onClick={() => fileInput.current?.click()}>
                     <Icon name="upload" size={13} />上传
                   </button>
+                  <button className="btn" title="裁剪后上传图片" onClick={() => cropInput.current?.click()}>
+                    <Icon name="crop" size={13} />裁剪上传
+                  </button>
                 </>
               )}
               <input ref={fileInput} type="file" multiple className="hidden" onChange={(e) => { handleFiles(e.target.files); e.target.value = ''; }} />
+              <input ref={cropInput} type="file" accept="image/*" multiple className="hidden"
+                onChange={(e) => { const imgs = [...e.target.files].filter((f) => f.type.startsWith('image/')); e.target.value = ''; if (imgs.length) setCropQueue(imgs); }} />
               <input
                 ref={folderInput}
                 type="file"
@@ -805,6 +836,17 @@ function Shell() {
                 {view !== 'trash' && TYPE_FILTERS.map(([v, l]) => (
                   <button key={v} className="chip" data-active={typeFilter === v} onClick={() => setTypeFilter(v)}>{l}</button>
                 ))}
+                <label className="ml-2 flex items-center gap-1.5 text-[11.5px] text-muted select-none">
+                  <input type="checkbox" checked={items.length > 0 && selected.size === items.length}
+                    onChange={(e) => e.target.checked ? selectAll() : clearSel()} />
+                  全选
+                </label>
+                {view === 'trash' && items.length > 0 && (
+                  <button className="btn btn-sm btn-danger" onClick={async () => {
+                    if (!(await confirm({ title: '清空回收站', message: `将永久删除回收站全部 ${items.length} 项，不可恢复。`, danger: true, confirmText: '清空' }))) return;
+                    try { await api.post('/api/files/batch', { ids: items.map((i) => i.id), op: 'purge' }); toast.ok('回收站已清空'); setSelected(new Set()); load(); } catch (e) { toast.err(e.message); }
+                  }}><Icon name="trash" size={12} />清空回收站</button>
+                )}
                 <span className="ml-auto mono text-[10.5px] text-muted">{items.length} 项</span>
               </div>
 
@@ -948,23 +990,17 @@ function Shell() {
       <UrlImportDialog open={urlImportOpen} onClose={() => setUrlImportOpen(false)} onImported={() => { load(); }} parent={parent} />
 
       {menu && <Menu anchor={menu.anchor} items={menu.items} onClose={() => setMenu(null)} />}
+
+      {cropFile && <CropDialog file={cropFile} onDone={onCropDone} onCancel={onCropSkip} />}
     </div>
   );
 }
 
-/* 品牌注入：favicon（标签页小图标）+ 全局/登录背景图 */
+/* 品牌注入：favicon + 大图标 + 背景图（逻辑见 ./brand.js） */
 function BrandApplier() {
   useEffect(() => {
-    api.branding().then((b) => {
-      if (b.favicon) {
-        const link = document.getElementById('fcd-favicon');
-        if (link) link.href = b.favicon;
-      }
-      if (b.bg_global) document.body.style.backgroundImage = `url(${b.bg_global})`;
-      document.documentElement.style.setProperty('--fcd-bg-global', b.bg_global || 'none');
-      document.documentElement.style.setProperty('--fcd-bg-login', b.bg_login || 'none');
-      document.documentElement.style.setProperty('--fcd-bg-files', b.bg_files || 'none');
-    }).catch(() => {});
+    wireBrandEvents();
+    applyBrand();
   }, []);
   return null;
 }

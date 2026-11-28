@@ -105,6 +105,7 @@ export function RoleManagePanel({ me, roles = [] }) {
     upload_speed: r.upload_speed, download_speed: r.download_speed,
     image_host: r.image_host, share_limit: r.share_limit, can_manage: !!r.can_manage,
     short_zone: !!r.short_zone,
+    trash_days: r.trash_days ?? 30,
   });
 
   const save = async () => {
@@ -141,6 +142,7 @@ export function RoleManagePanel({ me, roles = [] }) {
             <label><span className="text-[11px] text-muted">图床配额(-1不限/0禁用)</span><input className="input mt-1" type="number" value={editing.image_host} onChange={(e) => setEditing({ ...editing, image_host: Number(e.target.value) })} /></label>
             <label><span className="text-[11px] text-muted">分享额度(-1不限/0禁用)</span><input className="input mt-1" type="number" value={editing.share_limit} onChange={(e) => setEditing({ ...editing, share_limit: Number(e.target.value) })} /></label>
             <label><span className="text-[11px] text-muted">短存TTL(天)</span><input className="input mt-1" type="number" value={editing.short_max_ttl} onChange={(e) => setEditing({ ...editing, short_max_ttl: Number(e.target.value) })} /></label>
+            <label><span className="text-[11px] text-muted">回收站保留(天)</span><input className="input mt-1" type="number" value={editing.trash_days} onChange={(e) => setEditing({ ...editing, trash_days: Number(e.target.value) })} /></label>
             <label className="flex items-end gap-2 text-[11.5px]"><input type="checkbox" checked={editing.can_manage} onChange={(e) => setEditing({ ...editing, can_manage: e.target.checked })} />可管理</label>
           </div>
           <div className="mt-4 flex justify-end gap-2">
@@ -151,11 +153,11 @@ export function RoleManagePanel({ me, roles = [] }) {
       )}
 
       <div className="card overflow-hidden">
-        <div className="row row-head" style={{ gridTemplateColumns: '70px 90px 1fr 90px 90px 90px 110px 90px 90px', cursor: 'default' }}>
-          <div>等级</div><div>名称</div><div>存储</div><div>单文件</div><div>限速</div><div>图床</div><div>分享</div><div>短存</div><div className="text-right">操作</div>
+        <div className="row row-head" style={{ gridTemplateColumns: '56px 78px 1fr 78px 84px 84px 74px 74px 74px 74px', cursor: 'default' }}>
+          <div>等级</div><div>名称</div><div>存储</div><div>单文件</div><div>限速</div><div>图床</div><div>分享</div><div>短存</div><div>回收站</div><div className="text-right">操作</div>
         </div>
         {rows.map((r) => (
-          <div key={r.tier} className="row group" style={{ gridTemplateColumns: '70px 90px 1fr 90px 90px 90px 110px 90px 90px' }}>
+          <div key={r.tier} className="row group" style={{ gridTemplateColumns: '56px 78px 1fr 78px 84px 84px 74px 74px 74px 74px' }}>
             <div className="mono text-[11px] text-brass">lv{r.tier}</div>
             <div className="text-[12px]">{r.name}</div>
             <div className="mono text-[11px] text-muted">{r.quota_bytes === 0 ? '不限' : fmtSize(r.quota_bytes)}</div>
@@ -165,6 +167,7 @@ export function RoleManagePanel({ me, roles = [] }) {
             <div className="mono text-[11px] text-muted">{r.image_host === -1 ? '不限' : r.image_host === 0 ? '禁用' : r.image_host}</div>
             <div className="mono text-[11px] text-muted">{r.share_limit === -1 ? '不限' : r.share_limit === 0 ? '禁用' : r.share_limit}</div>
             <div className="mono text-[11px] text-muted">{r.short_zone ? `${r.short_max_ttl}天` : '禁用'}</div>
+            <div className="mono text-[11px] text-muted">{(r.trash_days ?? 30)}天</div>
             <div className="flex justify-end gap-1 opacity-0 group-hover:opacity-100">
               <button className="btn btn-ghost btn-sm" onClick={() => openEdit(r)}>编辑</button>
               {r.tier > 10 && <button className="btn btn-ghost btn-sm" style={{ color: 'var(--danger)' }} onClick={() => remove(r)}>删除</button>}

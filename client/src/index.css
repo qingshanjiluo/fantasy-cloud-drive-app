@@ -43,7 +43,10 @@ html, body, #root { height: 100%; }
 
 body {
   margin: 0;
-  background: var(--ivory);
+  background-color: var(--ivory);
+  background-image: var(--fcd-bg-global);
+  background-size: cover;
+  background-attachment: fixed;
   color: var(--ink);
   font-family: Inter, 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
   font-size: 14px;

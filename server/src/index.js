@@ -1331,12 +1331,13 @@ app.post('/api/roles/manage', admin, wrap((req, res) => {
   if (!Number.isInteger(tier) || tier < 0 || tier > 99) return res.status(400).json({ error: '等级须为 0-99 的整数' });
   const quotaBytes = b.quota_gb === 0 ? 0 : Number(b.quota_gb || 0) * 1073741824;
   const maxfBytes = Number(b.max_file_mb || 0) * 1048576;
-  db.prepare(`INSERT INTO roles (tier, name, quota_bytes, short_zone, short_max_ttl, max_file_bytes, upload_speed, download_speed, image_host, share_limit, can_manage, can_activity)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+  const trashDays = b.trash_days === undefined ? 30 : Number(b.trash_days);
+  db.prepare(`INSERT INTO roles (tier, name, quota_bytes, short_zone, short_max_ttl, max_file_bytes, upload_speed, download_speed, trash_days, image_host, share_limit, can_manage, can_activity)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
              ON CONFLICT(tier) DO UPDATE SET name=excluded.name, quota_bytes=excluded.quota_bytes, short_zone=excluded.short_zone, short_max_ttl=excluded.short_max_ttl,
-             max_file_bytes=excluded.max_file_bytes, upload_speed=excluded.upload_speed, download_speed=excluded.download_speed, image_host=excluded.image_host, share_limit=excluded.share_limit, can_manage=excluded.can_manage, can_activity=excluded.can_activity`)
+             max_file_bytes=excluded.max_file_bytes, upload_speed=excluded.upload_speed, download_speed=excluded.download_speed, trash_days=excluded.trash_days, image_host=excluded.image_host, share_limit=excluded.share_limit, can_manage=excluded.can_manage, can_activity=excluded.can_activity`)
     .run(tier, b.name || `lv${tier}`, quotaBytes, b.short_zone ? 1 : 0, Number(b.short_max_ttl || 30),
-      maxfBytes, Number(b.upload_speed || 0), Number(b.download_speed || 0),
+      maxfBytes, Number(b.upload_speed || 0), Number(b.download_speed || 0), trashDays,
       b.image_host === undefined ? 0 : Number(b.image_host), b.share_limit === undefined ? 0 : Number(b.share_limit),
       b.can_manage ? 1 : 0, b.can_activity ? 1 : 0);
   res.json({ ok: true, tier });

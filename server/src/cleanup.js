@@ -23,26 +23,29 @@ function purgeExpired() {
   return rows.length;
 }
 
-function purgeTrash(days) {
+function purgeTrash() {
+  // 按身份组保留天数：每个用户按其角色的 trash_days 计算到期
   const rows = db.prepare(
-    `SELECT id, stored_name FROM files WHERE deleted_at IS NOT NULL AND deleted_at <= datetime('now', ?)`
-  ).all(`-${Number(days) || 30} days`);
+    `SELECT f.id, f.stored_name, COALESCE(r.trash_days, 30) AS td
+     FROM files f JOIN users u ON u.id=f.user_id LEFT JOIN roles r ON r.tier=u.tier
+     WHERE f.deleted_at IS NOT NULL AND f.deleted_at <= datetime('now', '-' || COALESCE(r.trash_days,30) || ' days')`
+  ).all();
   for (const r of rows) {
     db.prepare('DELETE FROM shares WHERE target_id=?').run(r.id);
     db.prepare('DELETE FROM files WHERE id=?').run(r.id);
     unlinkStored(r.stored_name);
   }
-  if (rows.length) console.log(`[cleanup] 回收站超期已清理 ${rows.length} 项`);
+  if (rows.length) console.log(`[cleanup] 回收站超期（按身份组）已清理 ${rows.length} 项`);
   return rows.length;
 }
 
 let timer = null;
-export function startCleanup(intervalMs = 60 * 60 * 1000, trashDays = 30) {
-  const run = () => { purgeExpired(); purgeTrash(trashDays); };
+export function startCleanup(intervalMs = 60 * 60 * 1000) {
+  const run = () => { purgeExpired(); purgeTrash(); };
   run();
   timer = setInterval(run, intervalMs);
   timer.unref?.();
-  console.log(`[cleanup] 定时清理已启动（${Math.round(intervalMs / 60000)} 分钟一次，回收站保留 ${trashDays} 天）`);
+  console.log(`[cleanup] 定时清理已启动（${Math.round(intervalMs / 60000)} 分钟一次，回收站按身份组保留）`);
 }
 
 export function stopCleanup() {

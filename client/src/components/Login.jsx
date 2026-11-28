@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { api, token } from '../api.js';
 import { Icon } from '../ui.jsx';
+import { useBrand } from '../brand.js';
 
 export function Login({ onDone }) {
+  const b = useBrand();
   const [mode, setMode] = useState('login'); // login | register
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -52,9 +54,9 @@ export function Login({ onDone }) {
   return (
     <div className="flex min-h-screen bg-ivory">
       {/* 左：品牌陈述（split 布局） */}
-      <aside className="hidden w-[46%] flex-col justify-between border-r border-hair bg-surface px-14 py-12 lg:flex">
+      <aside className="hidden w-[46%] flex-col justify-between border-r border-hair bg-surface px-14 py-12 lg:flex" style={{ backgroundImage: b.bg_login ? `url(${b.bg_login})` : undefined, backgroundSize: 'cover', backgroundPosition: 'center' }}>
         <div className="flex items-center gap-2.5">
-          <span className="text-brass"><Icon name="logo" size={18} /></span>
+          {b.logo_lg ? <img src={b.logo_lg} alt="" className="h-[34px] w-[34px] object-contain" /> : <span className="text-brass"><Icon name="logo" size={22} /></span>}
           <span className="eyebrow">Fantasy Cloud</span>
         </div>
 

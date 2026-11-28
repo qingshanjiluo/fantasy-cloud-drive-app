@@ -42,6 +42,7 @@ export function SitePanel() {
       toast.ok('外观与品牌已保存，全站即时生效');
       setDirty(false);
       load();
+      window.dispatchEvent(new Event('fcd-brand'));
     } catch (e) { toast.err(e.message); }
     setBusy(false);
   };
@@ -59,6 +60,7 @@ export function SitePanel() {
       if (r) {
         setDraft((d) => ({ ...d, [key]: r.url }));
         setDirty(true);
+        window.dispatchEvent(new Event('fcd-brand'));
         toast.ok(`${key === 'favicon' ? '图标' : '素材'}已上传，点「保存」全站生效`);
       }
     };
