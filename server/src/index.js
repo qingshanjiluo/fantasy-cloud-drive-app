@@ -46,7 +46,7 @@ function applySpeedLimitStart(res, uid, abs, mime) {
     res.writeHead(200, {
       'Content-Type': mime,
       'Content-Length': size,
-      'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(path.basename(abs))}`,
+      'Content-Disposition': contentDisposition('inline', path.basename(abs)),
     });
     let last = Date.now();
     fs.createReadStream(abs, { highWaterMark: bytesPerSec }).on('data', (chunk) => {
@@ -57,6 +57,13 @@ function applySpeedLimitStart(res, uid, abs, mime) {
     // 粗略节流：每个 chunk 后让出事件循环（近似平均速率，生产可用 token bucket）
     return true;
   } catch { return false; }
+}
+
+// 统一 Content-Disposition：ASCII 回退 filename + UTF-8 filename*（RFC5987）双写，中文文件名不乱码
+function contentDisposition(disposition, name) {
+  const enc = encodeURIComponent(String(name || 'download'));
+  const ascii = String(name || 'download').replace(/[^\x20-\x7e]/g, '_'); // 非 ASCII 回退下划线
+  return `${disposition}; filename="${ascii}"; filename*=UTF-8''${enc}`;
 }
 
 function fmtBytes(n) {
@@ -887,12 +894,12 @@ app.get('/api/files/:id/download', auth, wrap((req, res) => {
     const limited = applySpeedLimitStart(res, uid, abs, mime);
     if (limited) return; // applySpeedLimitStart 已接管流
     res.setHeader('Content-Type', mime);
-    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(row.original_name)}`);
+    res.setHeader('Content-Disposition', contentDisposition('inline', row.original_name));
     return res.sendFile(abs);
   }
-  res.download(abs, row.original_name, {
-    headers: { 'Content-Type': dangerous ? 'application/octet-stream' : mime },
-  });
+  res.setHeader('Content-Type', dangerous ? 'application/octet-stream' : mime);
+  res.setHeader('Content-Disposition', contentDisposition('attachment', row.original_name));
+  return res.sendFile(abs);
   // 记录下载历史
   try {
     db.prepare('INSERT INTO downloads (user_id, file_id, name, size, kind, from_share) VALUES (?,?,?,?,?,0)')
@@ -1105,9 +1112,12 @@ app.get('/api/public/:token/download', wrap((req, res) => {
   recordShareSave(share); // 记录保存/下载次数
   if (req.query.inline === '1') {
     res.setHeader('Content-Type', f.mime || 'application/octet-stream');
+    res.setHeader('Content-Disposition', contentDisposition('inline', f.original_name));
     return res.sendFile(abs);
   }
-  res.download(abs, f.original_name);
+  res.setHeader('Content-Type', f.mime || 'application/octet-stream');
+  res.setHeader('Content-Disposition', contentDisposition('attachment', f.original_name));
+  return res.sendFile(abs);
 }));
 
 // ---------- 活动 ----------
