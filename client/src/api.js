@@ -147,45 +147,48 @@ export const api = {
 
     let uploaded = status.done || 0;
     let t0 = Date.now();
-    let lastBytes = uploaded * partSize;
 
-    for (const num of missing) {
-      if (signal?.aborted) {
-        await request('POST', '/api/upload/abort', { uid }, { raw: true }).catch(() => {});
-        throw new Error('已取消');
-      }
+    // 单片上传（XHR）
+    const sendPart = (num) => new Promise((resolve, reject) => {
       const start = num * partSize;
       const end = Math.min(start + partSize, file.size);
       const slice = file.slice(start, end);
       const fd = new FormData();
       fd.append('part', slice, `p${num}`);
       const xhr = new XMLHttpRequest();
-      await new Promise((resolve, reject) => {
-        xhr.open('POST', `${BASE}/api/upload/part?uid=${encodeURIComponent(uid)}&num=${num}`);
-        if (token.get()) xhr.setRequestHeader('Authorization', `Bearer ${token.get()}`);
-        xhr.upload.onprogress = (e) => {
-          if (e.lengthComputable && onProgress) {
-            const base = (num * partSize + e.loaded) ;
-            const pct = Math.min(100, Math.round((base / file.size) * 100));
-            const speed = (num * partSize + e.loaded - lastBytes) / Math.max(0.4, (Date.now() - t0) / 1000);
-            lastBytes = num * partSize + e.loaded;
-            onProgress(pct, { speed, part: num + 1, parts: total, uid });
-          }
-        };
-        xhr.onload = () => {
-          if (xhr.status >= 200 && xhr.status < 300) {
-            uploaded += 1;
-            resolve();
-          } else reject(new Error(`分片 ${num} 失败 (${xhr.status})`));
-        };
-        xhr.onerror = () => reject(new Error('网络错误，分片中断'));
-        xhr.onabort = () => reject(new Error('已取消'));
-        if (signal) signal.addEventListener('abort', () => xhr.abort());
-        t0 = Date.now();
-        lastBytes = num * partSize;
-        xhr.send(fd);
-      });
+      const p0 = { t: Date.now(), base: num * partSize };
+      xhr.open('POST', `${BASE}/api/upload/part?uid=${encodeURIComponent(uid)}&num=${num}`);
+      if (token.get()) xhr.setRequestHeader('Authorization', `Bearer ${token.get()}`);
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable && onProgress) {
+          const cur = num * partSize + e.loaded;
+          const pct = Math.min(100, Math.round((cur / file.size) * 100));
+          const dt = Math.max(0.3, (Date.now() - p0.t) / 1000);
+          const speed = e.loaded / dt; // 当前分片瞬时速度（并发下近似总速）
+          onProgress(pct, { speed, part: num + 1, parts: total, uid, done: uploaded });
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) { uploaded += 1; resolve(); }
+        else reject(new Error(`分片 ${num} 失败 (${xhr.status})`));
+      };
+      xhr.onerror = () => reject(new Error('网络错误，分片中断'));
+      xhr.onabort = () => reject(new Error('已取消'));
+      if (signal) signal.addEventListener('abort', () => xhr.abort());
+      xhr.send(fd);
+    });
+
+    // 并发池：4 片并行，其余排队
+    const CONC = Math.min(4, missing.length);
+    const pool = [...missing];
+    const running = [];
+    for (let i = 0; i < CONC && pool.length; i++) running.push(sendPart(pool.shift()));
+    while (running.length) {
+      const r = await Promise.race(running);
+      running.splice(running.indexOf(r), 1);
+      if (pool.length) { const n = pool.shift(); if (signal?.aborted) { await request('POST', '/api/upload/abort', { uid }, { raw: true }).catch(() => {}); throw new Error('已取消'); } running.push(sendPart(n)); }
     }
+    t0 = Date.now();
 
     const done = await request('POST', '/api/upload/complete', { uid }, { raw: true }).then((r) => r.json());
     if (!done.ok) throw new Error(done.error || '合并失败');

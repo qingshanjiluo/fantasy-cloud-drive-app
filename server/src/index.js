@@ -406,7 +406,7 @@ app.post('/api/upload/init', auth, wrap((req, res) => {
   const total = Number(size || 0);
   if (total <= 0) return res.status(400).json({ error: 'size 必须大于 0' });
   if (lim.maxFile > 0 && total > lim.maxFile) return res.status(413).json({ error: `超出本组单文件上限 ${fmtBytes(lim.maxFile)}` });
-  const partSize = 10 * 1024 * 1024;
+  const partSize = 32 * 1024 * 1024;
   const uidStr = nanoid(16);
   db.prepare('INSERT INTO uploads (uid, user_id, name, mime, total, part_size, parent_id, zone, ttl) VALUES (?,?,?,?,?,?,?,?,?)').run(
     uidStr, uid, safeName(name), mime || 'application/octet-stream', total, partSize,
