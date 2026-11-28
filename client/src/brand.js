@@ -52,6 +52,11 @@ export async function applyBrand() {
     }
     // 背景图透明度（让 logo/卡片可见，默认 40%）
     r.setProperty('--fcd-bg-opacity', String(Math.max(0, Math.min(100, Number(b.bg_opacity) || 40))) + '%');
+    // 面板半透明（开启后所有 --surface 变半透明，背景图透出）
+    const el = document.documentElement;
+    if (b.panel_transparent === '1') el.setAttribute('data-panel-translucent', 'true');
+    else el.removeAttribute('data-panel-translucent');
+    r.setProperty('--panel-opacity', String(Math.max(5, Math.min(100, Number(b.panel_opacity) || 72))) + '%');
   } catch { /* 忽略 */ }
 }
 

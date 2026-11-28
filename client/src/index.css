@@ -39,6 +39,17 @@ html[data-theme='dark'] {
 
 * { box-sizing: border-box; }
 
+/* 面板半透明：站长开启「面板透明」后，所有 --surface 表面变半透明，背景图透出。
+   --panel-opacity 100=不透明（默认关），调低=透出背景。 */
+html[data-panel-translucent='true'] {
+  --surface: color-mix(in srgb, #ffffff var(--panel-opacity, 72%), transparent);
+  --surface-2: color-mix(in srgb, #fbf9f5 var(--panel-opacity, 72%), transparent);
+}
+html[data-theme='dark'][data-panel-translucent='true'] {
+  --surface: color-mix(in srgb, #1b1916 var(--panel-opacity, 72%), transparent);
+  --surface-2: color-mix(in srgb, #201d19 var(--panel-opacity, 72%), transparent);
+}
+
 html, body, #root { height: 100%; }
 
 body {

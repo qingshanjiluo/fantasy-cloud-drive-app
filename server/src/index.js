@@ -1188,6 +1188,8 @@ app.get('/api/site', admin, wrap((req, res) => {
       bg_login: setting('bg_login', ''),
       site_accent: setting('site_accent', ''),
       bg_opacity: setting('bg_opacity', '40'),
+      panel_transparent: setting('panel_transparent', '0'),
+      panel_opacity: setting('panel_opacity', '72'),
     },
     pending: db.prepare("SELECT id, email, display_name, tier, created_at FROM users WHERE status='pending' ORDER BY id").all(),
     invites: db.prepare('SELECT * FROM invites ORDER BY created_at DESC LIMIT 50').all(),
@@ -1292,6 +1294,8 @@ app.get('/api/branding', (req, res) => {
     background: setting('background', ''),
     site_accent: setting('site_accent', ''),
     bg_opacity: Number(setting('bg_opacity', '40')),
+    panel_transparent: setting('panel_transparent', '0'),
+    panel_opacity: Number(setting('panel_opacity', '72')),
   });
 });
 

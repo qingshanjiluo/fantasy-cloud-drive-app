@@ -310,6 +310,16 @@ export function SitePanel() {
               <span className="mono text-[11px] text-muted">{draft.bg_opacity ?? 40}%</span>
             </div>
           </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="text-[11px] text-muted">面板半透明（透出背景图）</span>
+            <input type="checkbox" checked={draft.panel_transparent === '1'} onChange={(e) => setK('panel_transparent', e.target.checked ? '1' : '0')} />
+          </label>
+          <label><span className="text-[11px] text-muted">面板不透明度（开启上面后，高=更不透明）</span>
+            <div className="mt-1 flex items-center gap-2">
+              <input type="range" min="5" max="100" value={draft.panel_opacity ?? 72} onChange={(e) => setK('panel_opacity', e.target.value)} style={{ width: 140 }} />
+              <span className="mono text-[11px] text-muted">{draft.panel_opacity ?? 72}%</span>
+            </div>
+          </label>
           <label className="col-span-2"><span className="text-[11px] text-muted">公告栏文字（可空）</span>
             <input className="input mt-1" value={draft.announcement_text || ''} onChange={(e) => setK('announcement_text', e.target.value)} placeholder="顶栏/登录页滚动公告" /></label>
           <label className="col-span-2"><span className="text-[11px] text-muted">登录弹窗文案（可空）</span>
