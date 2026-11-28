@@ -228,6 +228,13 @@ CREATE INDEX IF NOT EXISTS idx_dl_user ON downloads(user_id, id DESC);
 const setDefaults = (k, v) => {
   raw.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)').run(k, v);
 };
+// P1#16: 补索引——分享 token 快查 / 图床 token 快查 / stored_name 唯一
+raw.exec(`
+CREATE INDEX IF NOT EXISTS idx_shares_token ON shares(token);
+CREATE INDEX IF NOT EXISTS idx_images_token ON images(token);
+CREATE INDEX IF NOT EXISTS idx_files_stored ON files(stored_name);
+CREATE INDEX IF NOT EXISTS idx_files_deleted ON files(user_id, deleted_at);
+`);
 setDefaults('site_wechat', '');        // 站长微信号（文字）
 setDefaults('site_wechat_qr', '');     // 微信二维码 URL（/branding/... 或外链）
 setDefaults('site_qq', '');           // QQ 号（文字）

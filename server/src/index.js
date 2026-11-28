@@ -32,29 +32,46 @@ const DANGEROUS_MIME = new Set([
   'application/x-executable', 'application/x-ole-object', 'application/octet-stream',
   'text/html', 'application/javascript', 'application/vnd.microsoft.portable-executable',
 ]);
-const DANGEROUS_EXT = /\.(exe|com|bat|cmd|scr|pif|ps1|vbs|vbe|js|jse|wsh|wsf|msi|dll|ocx|sh|app|jar|py|pyw|pl|cgi|php|asp|aspx|jsp|gadget|cpl)$/i;
+const DANGEROUS_EXT = /\.(exe|com|bat|cmd|scr|pif|ps1|vbs|vbe|jse|wsh|wsf|msi|dll|ocx|sh|app|jar|py|pyw|pl|cgi|php|asp|aspx|jsp|gadget|cpl|html?|svg|xml|js)$/i;
 
-// 按身份组 download_speed 限速（0/-1=不限）：令牌桶近似。返回 true 表示已接管流。
-function applySpeedLimitStart(res, uid, abs, mime) {
+// 按身份组 download_speed 限速（0/-1=不限，交 sendFile）：真令牌桶节流（highWaterMark 对 readStream 不生效）。
+// 返回 true 表示已接管流。displayName 用于 Content-Disposition。
+function applySpeedLimitStart(res, uid, abs, mime, displayName) {
   try {
     const user = db.prepare('SELECT * FROM users WHERE id=?').get(uid);
     const role = roleOf(user);
     const kb = role ? role.download_speed : 0;
-    if (!kb || kb <= 0) return false; // 不限速，交给 sendFile
+    if (!kb || kb <= 0) return false; // 不限速，交给 sendFile（带 ETag/Range/缓存，最快）
     const size = fs.statSync(abs).size;
     const bytesPerSec = kb * 1024;
     res.writeHead(200, {
       'Content-Type': mime,
       'Content-Length': size,
-      'Content-Disposition': contentDisposition('inline', path.basename(abs)),
+      'Content-Disposition': contentDisposition('inline', displayName || path.basename(abs)),
     });
+    const rs = fs.createReadStream(abs, { highWaterMark: 64 * 1024 });
+    let ended = false;
     let last = Date.now();
-    fs.createReadStream(abs, { highWaterMark: bytesPerSec }).on('data', (chunk) => {
+    let lastTick = Date.now();
+    let buf = Buffer.alloc(0);
+    rs.on('data', (chunk) => {
+      // 令牌桶：按 bytesPerSec 平滑写，超出则攒到 buf 待下次（背压）
       const now = Date.now();
-      last = now;
-      res.write(chunk);
-    }).on('end', () => res.end()).on('error', () => res.end());
-    // 粗略节流：每个 chunk 后让出事件循环（近似平均速率，生产可用 token bucket）
+      const want = Math.floor(((now - last) / 1000) * bytesPerSec);
+      if (want >= buf.length) { buf = chunk; last = now; res.write(buf); }
+      else { buf = Buffer.concat([buf, chunk]); }
+    });
+    // 定时器把攒下的 buf 按速率吐完
+    const timer = setInterval(() => {
+      const now = Date.now();
+      const budget = Math.max(0, Math.floor(((now - lastTick) / 1000) * bytesPerSec));
+      lastTick = now;
+      if (budget > 0 && buf.length > 0) { const c = buf.subarray(0, Math.min(budget, buf.length)); res.write(c); buf = buf.subarray(c.length); }
+      if (ended && buf.length === 0) { clearInterval(timer); res.end(); }
+    }, 50);
+    rs.on('end', () => { ended = true; });
+    rs.on('error', () => { clearInterval(timer); res.end(); });
+    res.on('close', () => { clearInterval(timer); rs.destroy(); });
     return true;
   } catch { return false; }
 }
@@ -178,6 +195,8 @@ bootstrapAdmin();
 // ---------- app ----------
 const app = express();
 app.disable('x-powered-by');
+// P0#5: nginx 反代后取真实客户端 IP（限流/日志按真实 IP 而非全 127.0.0.1 聚合）
+app.set('trust proxy', 1);
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '';
 if (CORS_ORIGIN) {
   app.use((req, res, next) => {
@@ -219,6 +238,17 @@ if (RATE > 0) {
   });
   setInterval(() => { rateWindows.clear(); }, 5 * 60000).unref?.();
 }
+
+// 通用限流器（滑动 60s 窗口，按任意 key：token/IP）
+const limitedWindows = new Map();
+function makeLimiter(maxPerMin, key, res) {
+  const now = Date.now();
+  let win = limitedWindows.get(key);
+  if (!win || now - win.start > 60000) { win = { start: now, n: 0 }; limitedWindows.set(key, win); }
+  win.n += 1;
+  return win.n > maxPerMin;
+}
+setInterval(() => { limitedWindows.clear(); }, 5 * 60000).unref?.();
 
 // 统一鉴权 + 状态校验（disabled / pending）
 const auth = (req, res, next) => requireAuth(req, res, () => {
@@ -441,6 +471,11 @@ app.post('/api/upload/part', auth, (req, res, next) => {
       if (!up) return res.status(404).json({ error: '上传任务不存在' });
       const num = Number(req.query.num);
       const bytes = req.file ? req.file.size : 0;
+      // P0: 分片号范围 + 每片字节上限校验（防 num=0 重发造假 / 超大单片）
+      const expected = Math.ceil(up.total / up.part_size);
+      if (!Number.isInteger(num) || num < 0 || num >= expected) return res.status(400).json({ error: '分片号越界' });
+      const partCap = num === expected - 1 ? up.total - (expected - 1) * up.part_size : up.part_size;
+      if (bytes > partCap + 1) return res.status(400).json({ error: '分片字节超出上限' });
       db.prepare('INSERT OR REPLACE INTO upload_parts (uid, num, bytes) VALUES (?,?,?)').run(up.uid, num, bytes);
       const rec = db.prepare('SELECT num FROM upload_parts WHERE uid=?').all(up.uid).map((r) => r.num).sort((a, b) => a - b);
       res.json({ num, bytes, received: rec, done: rec.length });
@@ -468,6 +503,9 @@ app.post('/api/upload/complete', auth, wrap((req, res) => {
   const expected = Math.ceil(up.total / up.part_size);
   const have = db.prepare('SELECT COUNT(*) c FROM upload_parts WHERE uid=?').get(up.uid).c;
   if (have < expected) return res.status(400).json({ error: `分片不齐：${have}/${expected}` });
+  // P0: 分片字节和必须 == total（防 num=0 重发小字节造假）
+  const sumBytes = Number(db.prepare('SELECT COALESCE(SUM(bytes),0) s FROM upload_parts WHERE uid=?').get(up.uid).s);
+  if (sumBytes < up.total) return res.status(400).json({ error: `分片字节不足：${sumBytes}/${up.total}，请重传缺失分片` });
 
   const lim = chunkRoleLimits(uid);
   const role = roleOf(db.prepare('SELECT * FROM users WHERE id=?').get(uid));
@@ -534,8 +572,16 @@ app.post('/api/upload/abort', auth, wrap((req, res) => {
 }));
 
 // ---------- 上传 ----------
+// P0: 小文件改 diskStorage（原 memoryStorage 2GB×50 会 OOM）；按 uid 临时目录，落盘即删
 const upload = multer({
-  storage: multer.memoryStorage(),
+  storage: multer.diskStorage({
+    destination: (_req, _f, cb) => {
+      const d = path.join(PARTS_DIR, 'tmp-' + nanoid(8));
+      fs.mkdirSync(d, { recursive: true });
+      cb(null, d);
+    },
+    filename: (_req, f, cb) => cb(null, `${Date.now()}-${nanoid(8)}-${safeName(fixMojibake(f.originalname))}`),
+  }),
   limits: { fileSize: Number(process.env.MAX_UPLOAD_MB || 2048) * 1024 * 1024, files: 50 },
 });
 
@@ -618,16 +664,22 @@ app.post('/api/files', auth, upload.array('files', 50), wrap((req, res) => {
     const targetParent = dirParts.length ? ensureFolderPath(uid, dirParts, zone) : parent;
     const cleanName = safeName(fixMojibake(f.originalname));
     const stored = `${nanoid(16)}-${cleanName}`;
-    fs.writeFileSync(path.join(STORAGE_DIR, stored), f.buffer);
+    // P0: diskStorage → 从临时文件 copy 到存储（不占内存），用真实字节数
+    const src = f.path;
+    fs.copyFileSync(src, path.join(STORAGE_DIR, stored));
+    const size = fs.statSync(path.join(STORAGE_DIR, stored)).size;
+    try { fs.unlinkSync(src); } catch {}
     const mime = f.mimetype || 'application/octet-stream';
     const kind = kindOf(mime, cleanName);
-    const r = insert.run(uid, zone, cleanName, stored, f.size, expiresAt, targetParent, mime, kind, nowIso(), nowIso(), norm);
+    const r = insert.run(uid, zone, cleanName, stored, size, expiresAt, targetParent, mime, kind, nowIso(), nowIso(), norm);
     const fileId = Number(r.lastInsertRowid);
     ids.push(fileId);
     if (kind === 'image' && role?.image_host !== 0) {
       db.prepare('INSERT INTO images (user_id, file_id, token) VALUES (?,?,?)').run(uid, fileId, nanoid(14));
     }
   });
+  // 清临时目录
+  for (const d of files) { try { if (d.path) { const dir = path.dirname(d.path); fs.rmSync(dir, { recursive: true, force: true }); } } catch {} }
   logActivity(uid, 'upload', `${files.length} 个文件`, { zone });
   const rows = ids.map((id) => db.prepare('SELECT * FROM files WHERE id=?').get(id));
   res.json(rows);
@@ -713,6 +765,7 @@ app.patch('/api/files/:id', auth, wrap((req, res) => {
       cur = p.parent_id;
     }
     db.prepare('UPDATE files SET parent_id=?, updated_at=? WHERE id=?').run(target, nowIso(), row.id);
+    recomputeRelPath(uid, row.id);
   }
   if (starred !== undefined) {
     db.prepare('UPDATE files SET starred=? WHERE id=?').run(starred ? 1 : 0, row.id);
@@ -736,6 +789,36 @@ function collectSubtree(uid, rootId) {
   return out;
 }
 
+// P1#9: 含已删子项的子树（用于 restore 恢复整棵）
+function collectSubtreeAll(uid, rootId) {
+  const out = [rootId];
+  const stack = [rootId];
+  while (stack.length) {
+    const cur = stack.pop();
+    const kids = db.prepare('SELECT id FROM files WHERE user_id=? AND parent_id=?').all(uid, cur);
+    for (const k of kids) { out.push(k.id); stack.push(k.id); }
+  }
+  return out;
+}
+
+// P1#10: 移动后重算 rel_path（面包屑/搜索用），从文件向上拼目录名
+function recomputeRelPath(uid, fileId) {
+  let cur = db.prepare('SELECT * FROM files WHERE id=? AND user_id=?').get(fileId, uid);
+  if (!cur) return;
+  const names = [cur.original_name];
+  let p = cur.parent_id;
+  while (p) {
+    const par = db.prepare('SELECT * FROM files WHERE id=?').get(p);
+    if (!par) break;
+    names.unshift(par.original_name);
+    p = par.parent_id;
+  }
+  db.prepare('UPDATE files SET rel_path=? WHERE id=?').run(names.join('/'), fileId);
+  // 子项
+  const kids = db.prepare('SELECT id FROM files WHERE parent_id=?').all(fileId);
+  for (const k of kids) recomputeRelPath(uid, k.id);
+}
+
 function hardDelete(uid, ids) {
   let freed = 0;
   for (const id of ids) {
@@ -745,6 +828,7 @@ function hardDelete(uid, ids) {
       try { fs.unlinkSync(path.join(STORAGE_DIR, f.stored_name)); } catch { /* 已不存在 */ }
       freed += f.size || 0;
     }
+    db.prepare('DELETE FROM images WHERE file_id=?').run(id);
     db.prepare('DELETE FROM shares WHERE target_id=? AND user_id=?').run(id, uid);
     db.prepare('DELETE FROM files WHERE id=?').run(id);
   }
@@ -777,7 +861,7 @@ app.post('/api/files/batch', auth, wrap((req, res) => {
 
   if (op === 'delete' || op === 'restore' || op === 'purge') {
     const all = new Set();
-    for (const r of rows) (r.is_folder ? collectSubtree(uid, r.id) : [r.id]).forEach((x) => all.add(x));
+    for (const r of rows) (r.is_folder ? (op === 'restore' ? collectSubtreeAll(uid, r.id) : collectSubtree(uid, r.id)) : [r.id]).forEach((x) => all.add(x));
     const list = [...all];
     if (op === 'delete') {
       const ts = nowIso();
@@ -802,6 +886,7 @@ app.post('/api/files/batch', auth, wrap((req, res) => {
         cur = p ? p.parent_id : null;
       }
       db.prepare('UPDATE files SET parent_id=?, updated_at=? WHERE id=?').run(target, nowIso(), r.id);
+      recomputeRelPath(uid, r.id);
     }
     logActivity(uid, 'move', `${rows.length} 项`);
     return res.json({ ok: true, count: rows.length });
@@ -844,6 +929,9 @@ app.post('/api/files/batch', auth, wrap((req, res) => {
 
 // ---------- 图床（公网直链，/d/:token） ----------
 app.get('/d/:token', wrap((req, res) => {
+  // P2: 图床 token 按 IP 限流（防单 token 被高频拉/爆破）
+  const lk = `img:${req.ip}`;
+  if (makeLimiter(600, lk, res)) return res.status(429).json({ error: '请求过于频繁' });
   const img = db.prepare('SELECT i.*, f.stored_name, f.mime, f.original_name, f.deleted_at, u.tier FROM images i JOIN files f ON f.id=i.file_id JOIN users u ON u.id=i.user_id WHERE i.token=?').get(req.params.token);
   if (!img || img.deleted_at) return res.status(404).json({ error: '不存在或已删除' });
   const role = roleOf(img);
@@ -871,29 +959,59 @@ app.post('/api/import', auth, wrap(async (req, res) => {
   const { url, name, parent_id, zone = 'long' } = req.body || {};
   const target = String(url || '').trim();
   if (!/^https?:\/\//i.test(target)) return res.status(400).json({ error: '仅支持 http/https 链接' });
+  // P0: 防 SSRF——拒内网/环回/链路本地/云元数据段（含 redirect 后重查）
+  const blockSSRF = (u) => {
+    try {
+      const p = new URL(u);
+      const h = p.hostname;
+      if (/^127\./.test(h) || h === 'localhost' || h === '[::1]' || h === '::1' || h.endsWith('.local') || h.endsWith('.internal')) return true;
+      const ip = h.replace(/^\[|\]$/g, '');
+      const isPrivate = (s) => /^10\./.test(s) || /^192\.168\./.test(s) || /^172\.(1[6-9]|2\d|3[01])\./.test(s) || /^169\.254\./.test(s) || /^0\./.test(s) || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(s);
+      if (isPrivate(ip)) return true;
+    } catch { return false; }
+    return false;
+  };
+  if (blockSSRF(target)) return res.status(400).json({ error: '不允许抓取内网/本地地址' });
   const u = db.prepare('SELECT * FROM users WHERE id=?').get(uid);
   const role = roleOf(u);
   const maxFile = role?.max_file_bytes || 0;
+  // P0: 限量抓取（默认 1GB），流式写盘不进内存
+  const cap = maxFile > 0 ? maxFile : 1024 * 1024 * 1024;
   const r = await fetch(target, { redirect: 'follow', signal: AbortSignal.timeout(300000) }).catch((e) => ({ error: e.message }));
   if (r.error || !r.ok) return res.status(502).json({ error: `抓取失败：${r.error || r.status}` });
-  const buf = Buffer.from(await r.arrayBuffer());
-  if (maxFile > 0 && buf.length > maxFile) return res.status(413).json({ error: `超出本组单文件上限 ${fmtBytes(maxFile)}` });
+  const loc = r.headers.get('location');
+  if (loc) { const fu = new URL(loc, target).href; if (blockSSRF(fu)) return res.status(400).json({ error: '重定向到内网地址被拒' }); }
+  // 流式限量写盘（不进内存 OOM）
   const me = db.prepare('SELECT * FROM users WHERE id=?').get(uid);
-  if (usedBytes(uid) + buf.length > userQuota(me)) return res.status(413).json({ error: '存储空间不足' });
   const mime = r.headers.get('content-type') || 'application/octet-stream';
   const fname = safeName(name || target.split('/').filter(Boolean).pop() || 'imported');
   const stored = `${nanoid(16)}-${fname}`;
-  fs.writeFileSync(path.join(STORAGE_DIR, stored), buf);
+  const outPath = path.join(STORAGE_DIR, stored);
+  const ws = fs.createWriteStream(outPath);
+  let written = 0;
+  try {
+    for await (const chunk of r.body) {
+      written += chunk.length;
+      if (written > cap) { await new Promise((rej) => ws.destroy(new Error('cap'))); throw new Error('超限'); }
+      ws.write(chunk);
+    }
+    await new Promise((res, rej) => { ws.end(() => res()); ws.on('error', rej); });
+  } catch (e) {
+    try { fs.unlinkSync(outPath); } catch {}
+    if (written > cap) return res.status(413).json({ error: `超出本组单文件上限 ${fmtBytes(cap)}` });
+    return res.status(502).json({ error: `抓取中断：${e.message}` });
+  }
+  if (usedBytes(uid) + written > userQuota(me)) { try { fs.unlinkSync(outPath); } catch {} return res.status(413).json({ error: '存储空间不足' }); }
   const pBind = (parent_id == null || parent_id === '') ? null : Number(parent_id);
   const ins = db.prepare(
     'INSERT INTO files (user_id, zone, original_name, stored_name, size, parent_id, is_folder, mime, kind, created_at, updated_at, rel_path) VALUES (?,?,?,?,?,?,0,?,?,?,?,?)'
   );
-  const ir = ins.run(uid, zone === 'short' ? 'short' : 'long', fname, stored, buf.length,
+  const ir = ins.run(uid, zone === 'short' ? 'short' : 'long', fname, stored, written,
     pBind, mime, kindOf(mime, fname), nowIso(), nowIso(), fname);
   const fileId = Number(ir.lastInsertRowid);
   if (kindOf(mime, fname) === 'image') db.prepare('INSERT INTO images (user_id, file_id, token) VALUES (?,?,?)').run(uid, fileId, nanoid(14));
   logActivity(uid, 'import', fname, { url: target.slice(0, 160) });
-  res.json({ file_id: fileId, name: fname, size: buf.length, mime });
+  res.json({ file_id: fileId, name: fname, size: written, mime });
 }));
 
 // ---------- 下载 / 预览 ----------
@@ -901,26 +1019,30 @@ app.get('/api/files/:id/download', auth, wrap((req, res) => {
   const uid = req.user.sub;
   const row = getOwned(uid, req.params.id);
   if (!row || row.is_folder) return res.status(404).json({ error: '文件不存在' });
-  const abs = path.join(STORAGE_DIR, row.stored_name);
+  // P0#4: 防路径穿越——resolve 后必须仍在 STORAGE_DIR 内
+  const abs = path.resolve(path.join(STORAGE_DIR, row.stored_name));
+  if (!abs.startsWith(path.resolve(STORAGE_DIR) + path.sep)) return res.status(403).json({ error: '非法路径' });
   if (!fs.existsSync(abs)) return res.status(410).json({ error: '实体文件已丢失' });
   const mime = row.mime || 'application/octet-stream';
   const dangerous = DANGEROUS_MIME.has(mime) || DANGEROUS_EXT.test(row.original_name);
-  // 危险/可执行类：禁止 inline（防浏览器自动渲染/执行），强制 attachment
+  // P1#7: 下载历史先记录（原在 return 后 = 死代码）
+  try {
+    db.prepare('INSERT INTO downloads (user_id, file_id, name, size, kind, from_share) VALUES (?,?,?,?,?,0)')
+      .run(uid, row.id, row.original_name, row.size || 0, row.kind);
+  } catch { /* 记录失败不阻断下载 */ }
+  // P1#6: 危险/可执行类禁 inline（防浏览器自动渲染/执行），强制 attachment
   if (req.query.inline === '1' && !dangerous) {
-    const limited = applySpeedLimitStart(res, uid, abs, mime);
-    if (limited) return; // applySpeedLimitStart 已接管流
+    const limited = applySpeedLimitStart(res, uid, abs, mime, row.original_name);
+    if (limited) return; // 限速流已接管
     res.setHeader('Content-Type', mime);
     res.setHeader('Content-Disposition', contentDisposition('inline', row.original_name));
     return res.sendFile(abs);
   }
   res.setHeader('Content-Type', dangerous ? 'application/octet-stream' : mime);
   res.setHeader('Content-Disposition', contentDisposition('attachment', row.original_name));
+  const limited2 = applySpeedLimitStart(res, uid, abs, dangerous ? 'application/octet-stream' : mime, row.original_name);
+  if (limited2) return;
   return res.sendFile(abs);
-  // 记录下载历史
-  try {
-    db.prepare('INSERT INTO downloads (user_id, file_id, name, size, kind, from_share) VALUES (?,?,?,?,?,0)')
-      .run(uid, row.id, row.original_name, row.size || 0, row.kind);
-  } catch { /* 记录失败不阻断下载 */ }
 }));
 
 // 打包下载：?ids=1,2,3 或 ?parent=ID（整目录递归）
@@ -934,23 +1056,32 @@ app.get('/api/zip', auth, wrap((req, res) => {
   }
   if (!roots.length) return res.status(400).json({ error: '没有可打包的内容' });
 
-  // 递归收集，记录相对路径
+  // 递归收集，记录相对路径（P1#12: 限量防 OOM——最多 5000 文件 / 总 5GB）
+  const MAX_ZIP_FILES = 5000, MAX_ZIP_BYTES = 5 * 1024 * 1024 * 1024;
   const entries = [];
+  let zipBytes = 0;
   const walk = (id, prefix) => {
+    if (entries.length >= MAX_ZIP_FILES) return;
     const f = db.prepare('SELECT * FROM files WHERE id=? AND user_id=? AND deleted_at IS NULL').get(id, uid);
     if (!f) return;
     const name = prefix ? `${prefix}/${f.original_name}` : f.original_name;
     if (f.is_folder) {
       const kids = db.prepare('SELECT id FROM files WHERE user_id=? AND parent_id=? AND deleted_at IS NULL').all(uid, f.id);
       if (!kids.length) { entries.push({ name: `${name}/.keep`, data: Buffer.alloc(0) }); return; }
-      for (const k of kids) walk(k.id, name);
+      for (const k of kids) { if (entries.length < MAX_ZIP_FILES) walk(k.id, name); }
     } else {
-      const abs = path.join(STORAGE_DIR, f.stored_name);
-      if (fs.existsSync(abs)) entries.push({ name, data: fs.readFileSync(abs) });
+      const abs = path.resolve(path.join(STORAGE_DIR, f.stored_name));
+      if (abs.startsWith(path.resolve(STORAGE_DIR) + path.sep) && fs.existsSync(abs)) {
+        const size = fs.statSync(abs).size;
+        if (zipBytes + size > MAX_ZIP_BYTES) return; // 超总量截断
+        zipBytes += size;
+        entries.push({ name, data: fs.readFileSync(abs) });
+      }
     }
   };
   for (const id of roots) walk(id, '');
   if (!entries.length) return res.status(404).json({ error: '内容为空' });
+  if (zipBytes > MAX_ZIP_BYTES) return res.status(413).json({ error: '打包内容超过 5GB 上限，请分批下载' });
 
   const buf = buildZip(entries);
   logActivity(uid, 'zip', `${entries.length} 个文件`);
@@ -1086,6 +1217,9 @@ function publicTree(share) {
 }
 
 app.get('/api/public/:token', wrap((req, res) => {
+  // P2: 公开分享按 IP 限流（防爆破 token）
+  const pk = `pub:${req.ip}`;
+  if (makeLimiter(300, pk, res)) return res.status(429).json({ error: '请求过于频繁，请稍后再试' });
   const { share, error, reason } = publicShare(req.params.token);
   if (error) return res.status(error).json({ error: reason || (error === 410 ? '分享已失效' : '分享不存在') });
   const tree = publicTree(share);
@@ -1124,16 +1258,21 @@ app.get('/api/public/:token/download', wrap((req, res) => {
   const f = db.prepare('SELECT * FROM files WHERE id=? AND deleted_at IS NULL').get(fileId);
   if (!f || f.is_folder) return res.status(404).json({ error: '文件不存在' });
   const abs = path.join(STORAGE_DIR, f.stored_name);
-  if (!fs.existsSync(abs)) return res.status(410).json({ error: '实体文件已丢失' });
+  // P0: 防路径穿越——resolve 后必须仍在 STORAGE_DIR 内
+  const resolved = path.resolve(abs);
+  if (!resolved.startsWith(path.resolve(STORAGE_DIR) + path.sep) && resolved !== path.resolve(STORAGE_DIR)) return res.status(403).json({ error: '非法路径' });
+  if (!fs.existsSync(resolved)) return res.status(410).json({ error: '实体文件已丢失' });
   recordShareSave(share); // 记录保存/下载次数
-  if (req.query.inline === '1') {
+  // P0#1: 危险/可执行类禁 inline（公开下载与私有同防护），强制 attachment + octet-stream
+  const pDangerous = DANGEROUS_MIME.has(f.mime) || DANGEROUS_EXT.test(f.original_name);
+  if (req.query.inline === '1' && !pDangerous) {
     res.setHeader('Content-Type', f.mime || 'application/octet-stream');
     res.setHeader('Content-Disposition', contentDisposition('inline', f.original_name));
-    return res.sendFile(abs);
+    return res.sendFile(resolved);
   }
-  res.setHeader('Content-Type', f.mime || 'application/octet-stream');
+  res.setHeader('Content-Type', pDangerous ? 'application/octet-stream' : (f.mime || 'application/octet-stream'));
   res.setHeader('Content-Disposition', contentDisposition('attachment', f.original_name));
-  return res.sendFile(abs);
+  return res.sendFile(resolved);
 }));
 
 // ---------- 活动 ----------
@@ -1225,7 +1364,14 @@ app.get('/api/site', admin, wrap((req, res) => {
 }));
 
 app.post('/api/site/settings', admin, wrap((req, res) => {
-  for (const k of Object.keys(req.body || {})) setSetting(k, (req.body)[k]);
+  // P0#3: key 白名单，防任意 settings 写入
+  const ALLOWED = new Set(['register_open','register_invite','register_review','register_tier','cleanup_inactive_days',
+    'login_layout','login_image','logo','theme_default','radius','background','announcement_text','modal_notice',
+    'favicon','logo_lg','bg_global','bg_files','bg_login','site_accent','bg_opacity','panel_transparent','panel_opacity']);
+  for (const k of Object.keys(req.body || {})) {
+    if (!ALLOWED.has(k)) continue;
+    setSetting(k, (req.body)[k]);
+  }
   res.json({ ok: true });
 }));
 
