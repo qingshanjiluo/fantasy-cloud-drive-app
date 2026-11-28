@@ -540,7 +540,7 @@ function Shell() {
   const role = roles.find((r) => r.tier === Number(user?.tier ?? 0));
 
   return (
-    <div className="flex min-h-screen bg-ivory">
+    <div className="flex min-h-screen">
       <aside className={`fixed left-0 top-0 z-[120] h-screen w-[260px] flex-none flex-col overflow-y-auto border-r border-hair bg-surface px-4 py-5 transition-transform lg:sticky lg:z-auto lg:w-[248px] lg:translate-x-0 ${mobileNav ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}>
         <div className="flex items-center justify-between lg:justify-start">
           <div className="flex items-center gap-2.5 px-2">
