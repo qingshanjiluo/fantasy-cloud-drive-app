@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Icon, useToast, useConfirm } from '../ui.jsx';
 import { api, fmtSize, fmtTime } from '../api.js';
+import { CropDialog } from './CropDialog.jsx';
 
 /* ---------------- 站长工具 ---------------- */
 export function SitePanel() {
@@ -48,24 +49,30 @@ export function SitePanel() {
   };
   const resetDraft = () => { setDraft(data.settings); setDirty(false); };
 
-  const uploadBrand = async (key) => {
+  const [cropBrand, setCropBrand] = useState(null); // { key, file } 待裁剪品牌素材
+
+  const doUploadBrand = async (key, file) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('key', key);
+    const r = await api.post('/api/site/branding', fd).catch((e) => { toast.err(e.message); return null; });
+    if (r) {
+      setDraft((d) => ({ ...d, [key]: r.url }));
+      setDirty(true);
+      window.dispatchEvent(new Event('fcd-brand'));
+      toast.ok(`${key === 'favicon' ? '图标' : '素材'}已上传，点「保存」全站生效`);
+    }
+  };
+
+  const uploadBrand = (key) => {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = 'image/*';
-    input.onchange = async () => {
-      const fd = new FormData();
-      fd.append('file', input.files[0]);
-      fd.append('key', key);
-      const r = await api.post('/api/site/branding', fd).catch((e) => { toast.err(e.message); return null; });
-      if (r) {
-        setDraft((d) => ({ ...d, [key]: r.url }));
-        setDirty(true);
-        window.dispatchEvent(new Event('fcd-brand'));
-        toast.ok(`${key === 'favicon' ? '图标' : '素材'}已上传，点「保存」全站生效`);
-      }
-    };
+    input.onchange = () => { if (input.files[0]) setCropBrand({ key, file: input.files[0] }); };
     input.click();
   };
+  const onCropBrandDone = async (cropped) => { if (cropBrand) await doUploadBrand(cropBrand.key, cropped); setCropBrand(null); };
+  const onCropBrandSkip = async () => { if (cropBrand) await doUploadBrand(cropBrand.key, cropBrand.file); setCropBrand(null); };
   // logo 多尺寸一键替换：把主 logo 同时应用到 大图标 + favicon
   const applyLogoAll = (url) => {
     setDraft((d) => ({ ...d, logo: url, logo_lg: url, favicon: url }));
@@ -458,6 +465,17 @@ export function SitePanel() {
           </table>
         </div>
       </section>
+
+      {cropBrand && (
+        <CropDialog
+          file={cropBrand.file}
+          title={`裁剪素材 · ${cropBrand.key === 'favicon' ? '标签页小图标' : cropBrand.key === 'logo_lg' ? '大图标' : cropBrand.key === 'logo' ? '主 Logo' : cropBrand.key === 'login_image' ? '登录左侧图' : cropBrand.key === 'bg_global' ? '全局背景' : cropBrand.key === 'bg_login' ? '登录页背景' : cropBrand.key === 'bg_files' ? '文件页背景' : cropBrand.key === 'background' ? '旧版背景' : cropBrand.key}`}
+          okText="裁剪并保存"
+          skipText="直接上传原图"
+          onDone={onCropBrandDone}
+          onCancel={onCropBrandSkip}
+        />
+      )}
     </div>
   );
 }

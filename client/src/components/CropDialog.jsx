@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { useToast } from '../ui.jsx';
 
 /* 图片上传前裁剪对话框：拖框 + 比例预设 + 旋转/翻转 + 九宫格 */
-export function CropDialog({ file, onDone, onCancel }) {
+export function CropDialog({ file, onDone, onCancel, title = '裁剪图片', okText = '裁剪并上传', skipText = '跳过裁剪' }) {
   const toast = useToast();
   const imgRef = useRef(null);
   const wrapRef = useRef(null);
@@ -111,8 +111,8 @@ export function CropDialog({ file, onDone, onCancel }) {
     <div className="fixed inset-0 z-[100] bg-black/60 grid place-items-center p-4">
       <div className="card w-[440px] max-w-full p-5 bg-surface">
         <div className="flex items-center justify-between">
-          <h3 className="serif text-[17px]">裁剪图片</h3>
-          <button className="btn btn-ghost btn-sm" onClick={onCancel}>取消</button>
+          <h3 className="serif text-[17px]">{title}</h3>
+          <button className="btn btn-ghost btn-sm" onClick={onCancel}>{skipText}</button>
         </div>
 
         <div ref={wrapRef} className="relative mx-auto mt-4 grid place-items-center border border-hair bg-ivory" style={{ width: shownW, height: shownH }}
@@ -141,8 +141,8 @@ export function CropDialog({ file, onDone, onCancel }) {
         </div>
 
         <div className="mt-4 flex gap-2">
-          <button className="btn btn-primary flex-1" onClick={doCrop}>裁剪并上传</button>
-          <button className="btn" onClick={onCancel}>跳过裁剪</button>
+          <button className="btn btn-primary flex-1" onClick={doCrop}>{okText}</button>
+          <button className="btn" onClick={onCancel}>{skipText}</button>
         </div>
       </div>
     </div>
