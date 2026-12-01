@@ -67,6 +67,8 @@ function addColumn(table, name, ddl) {
 
 // files：目录树 / 元数据 / 软删除
 addColumn('files', 'parent_id', 'INTEGER');            // NULL = 根
+// uploads: rel_path（文件夹上传的大文件带目录）
+addColumn('uploads', 'rel_path', 'TEXT');
 addColumn('files', 'is_folder', 'INTEGER DEFAULT 0');
 addColumn('files', 'mime', 'TEXT');
 addColumn('files', 'kind', 'TEXT');                    // image/video/audio/pdf/doc/text/archive/other
@@ -166,6 +168,7 @@ CREATE TABLE IF NOT EXISTS uploads (
   parent_id INTEGER,
   zone TEXT NOT NULL DEFAULT 'long',
   ttl TEXT,
+  rel_path TEXT,
   received INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY(user_id) REFERENCES users(id)

@@ -208,10 +208,10 @@ export const api = {
   },
 
   // 分片断点续传：file >= 20MB 自动走分片通道
-  async uploadChunked(file, { onProgress, signal, parent_id, zone = 'long', ttl, name } = {}) {
+  async uploadChunked(file, { onProgress, signal, parent_id, zone = 'long', ttl, name, relPath } = {}) {
     transferBegin();
     try {
-    const initBody = { name: name || file.name, size: file.size, mime: file.type || 'application/octet-stream', parent_id, zone, ttl };
+    const initBody = { name: name || file.name, size: file.size, mime: file.type || 'application/octet-stream', parent_id, zone, ttl, rel_path: relPath || undefined };
     const init = await request('POST', '/api/upload/init', initBody, { raw: true }).then((r) => r.json());
     const uid = init.uid;
     const partSize = init.part_size;
@@ -282,7 +282,29 @@ export const api = {
     }
     t0 = Date.now();
 
-    const done = await request('POST', '/api/upload/complete', { uid }, { raw: true }).then((r) => r.json());
+    // v22: complete 合并若报"分片不足/缺失/读取失败"（大文件拼接偶发）→ 自动重传 missing 再 complete，最多 3 轮
+    let done = await request('POST', '/api/upload/complete', { uid }, { raw: true }).then((r) => r.json()).catch((e) => ({ error: e.message }));
+    for (let round = 0; round < 3 && !done.ok && /分片|缺失|读取|不足/.test(String(done.error || '')); round++) {
+      const st = await request('GET', `/api/upload/status?uid=${uid}`, null, { raw: true }).then((x) => x.json()).catch(() => ({ missing: [] }));
+      const miss = st.missing || [];
+      if (!miss.length) break; // 没有缺片（可能是拼接本身超时），直接重试 complete
+      onProgress?.(undefined, { net: 'reconnect', uid, note: `重传 ${miss.length} 个分片` });
+      await (async () => {
+        const pool = [...miss];
+        const run = [];
+        for (let i = 0; i < CONC && pool.length; i++) run.push(sendPart(pool.shift()));
+        while (run.length) {
+          const rr = await Promise.race(run).catch(async (e) => {
+            await waitForNet(60000).catch(() => {});
+            const s2 = await request('GET', `/api/upload/status?uid=${uid}`, null, { raw: true }).then((x) => x.json()).catch(() => ({ missing: [] }));
+            pool.push(...(s2.missing || [])); run.length = 0;
+            for (let k = 0; k < CONC && pool.length; k++) run.push(sendPart(pool.shift()));
+          });
+          if (rr !== undefined) { run.splice(run.indexOf(rr), 1); if (pool.length) run.push(sendPart(pool.shift())); }
+        }
+      })();
+      done = await request('POST', '/api/upload/complete', { uid }, { raw: true }).then((r) => r.json()).catch((e) => ({ error: e.message }));
+    }
     if (!done.ok) throw new Error(done.error || '合并失败');
     if (onProgress) onProgress(100, { speed: 0, part: total, parts: total, uid });
     return done;

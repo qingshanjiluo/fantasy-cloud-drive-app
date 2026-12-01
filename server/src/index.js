@@ -447,16 +447,23 @@ function chunkRoleLimits(uid) {
 
 app.post('/api/upload/init', auth, wrap((req, res) => {
   const uid = req.user.sub;
-  const { name, size, mime, parent_id, zone = 'long', ttl = null } = req.body || {};
+  const { name, size, mime, parent_id, zone = 'long', ttl = null, rel_path } = req.body || {};
   const lim = chunkRoleLimits(uid);
   const total = Number(size || 0);
   if (total <= 0) return res.status(400).json({ error: 'size 必须大于 0' });
   if (lim.maxFile > 0 && total > lim.maxFile) return res.status(413).json({ error: `超出本组单文件上限 ${fmtBytes(lim.maxFile)}` });
   const partSize = 32 * 1024 * 1024;
+  // v22: rel_path（文件夹上传的大文件带目录）→ ensureFolderPath 解析出真实父目录
+  let finalParent = parent_id === null || parent_id === '' ? null : Number(parent_id);
+  let rel = String(rel_path || '').replace(/\\/g, '/');
+  if (rel) {
+    const dirParts = rel.split('/').slice(0, -1);
+    finalParent = dirParts.length ? ensureFolderPath(uid, dirParts, zone) : (finalParent || null);
+  }
   const uidStr = nanoid(16);
-  db.prepare('INSERT INTO uploads (uid, user_id, name, mime, total, part_size, parent_id, zone, ttl) VALUES (?,?,?,?,?,?,?,?,?)').run(
+  db.prepare('INSERT INTO uploads (uid, user_id, name, mime, total, part_size, parent_id, zone, ttl, rel_path) VALUES (?,?,?,?,?,?,?,?,?,?)').run(
     uidStr, uid, safeName(fixMojibake(name)), mime || 'application/octet-stream', total, partSize,
-    parent_id === null || parent_id === '' ? null : Number(parent_id), zone === 'short' ? 'short' : 'long', ttl
+    finalParent, zone === 'short' ? 'short' : 'long', ttl, rel || null
   );
   const parts = Math.ceil(total / partSize);
   res.json({ uid: uidStr, part_size: partSize, parts, received: [], done: 0, total });
@@ -518,19 +525,29 @@ app.post('/api/upload/complete', auth, wrap((req, res) => {
   const quota = userQuota(me);
   if (usedBytes(uid) + up.total > quota) return res.status(413).json({ error: `存储空间不足（超出配额 ${fmtBytes(up.total - (quota - usedBytes(uid)))}）` });
 
-  // 顺序拼接
+  // 顺序拼接（v22: 防挂死——任一片读失败立即 400 返回，不静默 destroy；大文件放宽超时）
+  res.setTimeout?.(300000); // 5min，防 1GB 拼接被 nginx/前端默认超时掐断
   const parentDir = path.join(STORAGE_DIR);
   const dest = `${nanoid(16)}-${safeName(up.name)}`;
   const out = fs.createWriteStream(path.join(parentDir, dest));
+  out.on('error', (e) => { try { fs.unlinkSync(path.join(parentDir, dest)); } catch {} res.status(500).json({ error: `合并失败：${e.message}` }); });
   const partDir = path.join(PARTS_DIR, up.uid);
   const nums = Array.from({ length: expected }, (_, i) => i);
+  let failed = false;
   (function pump(i) {
+    if (failed) return;
     if (i >= nums.length) {
-      out.end(() => finish());
+      out.end(() => { if (!failed) finish(); });
       return;
     }
-    const rs = fs.createReadStream(path.join(partDir, `p${nums[i]}.bin`));
-    rs.on('error', () => out.destroy());
+    const pfile = path.join(partDir, `p${nums[i]}.bin`);
+    if (!fs.existsSync(pfile)) { // 缺片：明确 400 让前端重传，不挂死；清半成品
+      failed = true; out.destroy(); try { fs.unlinkSync(path.join(parentDir, dest)); } catch {}
+      res.status(400).json({ error: `分片 ${i} 缺失（p${i}.bin 不在），请重传该分片` });
+      return;
+    }
+    const rs = fs.createReadStream(pfile, { highWaterMark: 1024 * 1024 });
+    rs.on('error', () => { if (failed) return; failed = true; out.destroy(); try { fs.unlinkSync(path.join(parentDir, dest)); } catch {} res.status(400).json({ error: `分片 ${i} 读取失败，请重传` }); });
     rs.pipe(out, { end: false });
     rs.on('end', () => pump(i + 1));
   })(0);
@@ -547,7 +564,7 @@ app.post('/api/upload/complete', auth, wrap((req, res) => {
       ? db.prepare("SELECT datetime('now', ?) t").get(TTL_MAP[up.ttl] || '+1 days').t
       : null;
     const parent = up.parent_id;
-    const r = rows.run(uid, up.zone, safeName(up.name), dest, up.total, expiresAt, parent, up.mime, kindOf(up.mime, up.name), nowIso(), nowIso(), up.name);
+    const r = rows.run(uid, up.zone, safeName(up.name), dest, up.total, expiresAt, parent, up.mime, kindOf(up.mime, up.name), nowIso(), nowIso(), up.rel_path || up.name);
     const fileId = Number(r.lastInsertRowid);
     if (kindOf(up.mime, up.name) === 'image') {
       const t2 = nanoid(14);

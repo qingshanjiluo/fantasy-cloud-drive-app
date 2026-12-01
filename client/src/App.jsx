@@ -262,6 +262,7 @@ function Shell() {
         if (job.file.size > 20 * 1024 * 1024) {
           await api.uploadChunked(job.file, {
             name: job.relPath ? job.relPath.split('/').pop() : job.file.name,
+            relPath: job.relPath || null, // v22: 分片路径也带目录（大文件所在子目录结构）
             parent_id: parent || null,
             zone: zone === 'short' ? 'short' : 'long',
             ttl: zone === 'short' ? ttl : null,
@@ -379,10 +380,17 @@ function Shell() {
     }
   };
   const zipDownload = async (ids) => {
+    setDlState({ name: '打包中…', pct: 0, received: 0, total: 0, net: 'online' });
     try {
-      await api.download(`/api/zip?ids=${ids.join(',')}`, 'fcd-export.zip');
-      toast.ok('打包完成');
-    } catch (e) { toast.err(e.message); }
+      await api.downloadResume(`/api/zip?ids=${ids.join(',')}`, `fcd-export-${Date.now()}.zip`, {
+        onProgress: (pct, m) => setDlState({ name: `打包下载 ${m.received != null ? fmtSize(m.received) : ''}`, pct, received: m.received, total: m.total, net: m.net }),
+      });
+      toast.ok('打包下载完成');
+      setDlState(null);
+    } catch (e) {
+      toast.err(e.message);
+      setDlState((s) => s && { ...s, net: 'error', err: e.message });
+    }
   };
   const copyItems = async (ids, target) => {
     try {
