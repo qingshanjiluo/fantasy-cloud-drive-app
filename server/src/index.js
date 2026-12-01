@@ -445,6 +445,25 @@ function chunkRoleLimits(uid) {
   };
 }
 
+// v23: 过期断点（uploads.expires_at 早于 now）清理：删 parts + 表行，防占满磁盘
+function purgeExpiredUploads() {
+  try {
+    const stale = db.prepare("SELECT uid FROM uploads WHERE expires_at IS NOT NULL AND expires_at < datetime('now')").all();
+    for (const s of stale) {
+      db.prepare('DELETE FROM upload_parts WHERE uid=?').run(s.uid);
+      db.prepare('DELETE FROM uploads WHERE uid=?').run(s.uid);
+      try { fs.rmSync(path.join(PARTS_DIR, s.uid), { recursive: true, force: true }); } catch {}
+    }
+    if (stale.length) console.log(`[fcd] 清理过期上传断点 ${stale.length} 个`);
+  } catch { /* ignore */ }
+}
+
+// 取 upload 行并校验过期（过期即 purge + 返回 null）
+function liveUpload(uid, userId) {
+  purgeExpiredUploads();
+  return db.prepare('SELECT * FROM uploads WHERE uid=? AND user_id=?').get(uid, userId);
+}
+
 app.post('/api/upload/init', auth, wrap((req, res) => {
   const uid = req.user.sub;
   const { name, size, mime, parent_id, zone = 'long', ttl = null, rel_path } = req.body || {};
@@ -461,9 +480,11 @@ app.post('/api/upload/init', auth, wrap((req, res) => {
     finalParent = dirParts.length ? ensureFolderPath(uid, dirParts, zone) : (finalParent || null);
   }
   const uidStr = nanoid(16);
-  db.prepare('INSERT INTO uploads (uid, user_id, name, mime, total, part_size, parent_id, zone, ttl, rel_path) VALUES (?,?,?,?,?,?,?,?,?,?)').run(
+  // v23: uploads 24h 过期（未 complete 的断点自动作废，防 parts 占满磁盘）
+  const upExpires = db.prepare("SELECT datetime('now', '+24 hours') t").get().t;
+  db.prepare('INSERT INTO uploads (uid, user_id, name, mime, total, part_size, parent_id, zone, ttl, rel_path, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(
     uidStr, uid, safeName(fixMojibake(name)), mime || 'application/octet-stream', total, partSize,
-    finalParent, zone === 'short' ? 'short' : 'long', ttl, rel || null
+    finalParent, zone === 'short' ? 'short' : 'long', ttl, rel || null, upExpires
   );
   const parts = Math.ceil(total / partSize);
   res.json({ uid: uidStr, part_size: partSize, parts, received: [], done: 0, total });
@@ -474,8 +495,8 @@ app.post('/api/upload/part', auth, (req, res, next) => {
     if (err) return next(err);
     wrap((req, res) => {
       const uid = req.user.sub;
-      const up = db.prepare('SELECT * FROM uploads WHERE uid=? AND user_id=?').get(String(req.query.uid), uid);
-      if (!up) return res.status(404).json({ error: '上传任务不存在' });
+      const up = liveUpload(String(req.query.uid), uid);
+      if (!up) return res.status(404).json({ error: '上传任务不存在或已过期（请重新上传）' });
       const num = Number(req.query.num);
       const bytes = req.file ? req.file.size : 0;
       // P0: 分片号范围 + 每片字节上限校验（防 num=0 重发造假 / 超大单片）
@@ -491,8 +512,8 @@ app.post('/api/upload/part', auth, (req, res, next) => {
 });
 
 app.get('/api/upload/status', auth, wrap((req, res) => {
-  const up = db.prepare('SELECT * FROM uploads WHERE uid=? AND user_id=?').get(String(req.query.uid), req.user.sub);
-  if (!up) return res.status(404).json({ error: '任务不存在' });
+  const up = liveUpload(String(req.query.uid), req.user.sub);
+  if (!up) return res.status(404).json({ error: '任务不存在或已过期', missing: [] });
   const rec = db.prepare('SELECT num FROM upload_parts WHERE uid=?').all(up.uid).map((r) => r.num);
   res.json({
     uid: up.uid, total: up.total, part_size: up.part_size,
@@ -505,8 +526,8 @@ app.get('/api/upload/status', auth, wrap((req, res) => {
 
 app.post('/api/upload/complete', auth, wrap((req, res) => {
   const uid = req.user.sub;
-  const up = db.prepare('SELECT * FROM uploads WHERE uid=? AND user_id=?').get(String(req.body?.uid), uid);
-  if (!up) return res.status(400).json({ error: '任务不存在' });
+  const up = liveUpload(String(req.body?.uid), uid);
+  if (!up) return res.status(400).json({ error: '任务不存在或已过期（超过 24h 未合并），请重新上传' });
   const expected = Math.ceil(up.total / up.part_size);
   const have = db.prepare('SELECT COUNT(*) c FROM upload_parts WHERE uid=?').get(up.uid).c;
   if (have < expected) return res.status(400).json({ error: `分片不齐：${have}/${expected}` });
