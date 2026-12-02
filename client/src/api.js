@@ -213,13 +213,16 @@ export const api = {
     try {
     const initBody = { name: name || file.name, size: file.size, mime: file.type || 'application/octet-stream', parent_id, zone, ttl, rel_path: relPath || undefined };
     const init = await request('POST', '/api/upload/init', initBody, { raw: true }).then((r) => r.json());
+    if (!init || !init.uid) { throw new Error('上传初始化失败：' + ((init && (init.error || init.msg)) || '无法获取上传通道，请重试')); }
     const uid = init.uid;
     const partSize = init.part_size;
     const total = init.parts;
+    if (!partSize || !total) { throw new Error('上传参数缺失（分片大小/片数），请刷新页面重试'); }
 
     // 断点：查已收分片
     const status = await request('GET', `/api/upload/status?uid=${uid}`, null, { raw: true }).then((r) => r.json());
-    const missing = status.missing && status.missing.length ? status.missing : Array.from({ length: total }, (_, i) => i);
+    if (!status || !Array.isArray(status.received)) { /* init 成功但 status 异常, 视为全新 */ }
+    const missing = status && status.missing && status.missing.length ? status.missing : Array.from({ length: total }, (_, i) => i);
 
     let uploaded = status.done || 0;
     let t0 = Date.now();
