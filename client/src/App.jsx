@@ -258,17 +258,45 @@ function Shell() {
     const patch = (id, p) => setUploads((prev) => prev.map((u) => (u.id === id ? { ...u, ...p } : u)));
     const runOne = async (job) => {
       patch(job.id, { status: 'uploading', chunked: job.file.size > 20 * 1024 * 1024 });
+      // ETA 计算（分片/小文件都算：speed → 剩余/速度）
+      const lastTick = { t: 0, base: 0 };
+      const onEta = (pct, meta) => {
+        const p = pct ?? 0;
+        let eta = undefined;
+        if (meta && meta.speed && meta.speed > 0 && p < 100) {
+          const remain = job.file.size * (1 - p / 100);
+          eta = remain / meta.speed; // 秒
+        }
+        patch(job.id, { progress: p || undefined, speed: meta?.speed ?? 0, part: meta?.part, parts: meta?.parts, uid: meta?.uid, net: meta?.net || 'online', eta });
+      };
       try {
         if (job.file.size > 20 * 1024 * 1024) {
-          await api.uploadChunked(job.file, {
-            name: job.relPath ? job.relPath.split('/').pop() : job.file.name,
-            relPath: job.relPath || null, // v22: 分片路径也带目录（大文件所在子目录结构）
-            parent_id: parent || null,
-            zone: zone === 'short' ? 'short' : 'long',
-            ttl: zone === 'short' ? ttl : null,
-            signal: job.controller.signal,
-            onProgress: (pct, meta) => patch(job.id, { progress: pct ?? undefined, speed: meta.speed ?? 0, part: meta.part, parts: meta.parts, uid: meta.uid, net: meta.net || 'online' }),
-          });
+          // 自动重试：分片网络中断/临时错重试最多 2 次（带断点，uid 保留跳过已传分片）
+          let attempt = 0;
+          for (;;) {
+            try {
+              await api.uploadChunked(job.file, {
+                name: job.relPath ? job.relPath.split('/').pop() : job.file.name,
+                relPath: job.relPath || null,
+                parent_id: parent || null,
+                zone: zone === 'short' ? 'short' : 'long',
+                ttl: zone === 'short' ? ttl : null,
+                signal: job.controller.signal,
+                resumeUid: job.uid, // 断点：保留旧 uid 续传
+                onProgress: onEta,
+              });
+              break; // 成功
+            } catch (e) {
+              if (e.message === '已取消' || job.controller.signal.aborted) throw e;
+              attempt += 1;
+              if (attempt <= 2 && !/初始化失败|参数缺失/.test(e.message)) {
+                patch(job.id, { error: `中断，${1.5 * attempt}s 后自动重试（第 ${attempt}/2）…`, status: 'uploading' });
+                await new Promise((r) => setTimeout(r, 1500 * attempt));
+                continue; // 重试（uploadChunked 内部查 status 跳过已传分片）
+              }
+              throw e;
+            }
+          }
         } else {
           const fd = new FormData();
           fd.append('zone', zone === 'short' ? 'short' : 'long');
@@ -278,10 +306,10 @@ function Shell() {
           if (job.relPath) fd.append('paths', JSON.stringify([job.relPath]));
           await api.uploadSmall(fd, {
             signal: job.controller.signal,
-            onProgress: (p) => patch(job.id, { progress: p }),
+            onProgress: (p) => onEta(p, { speed: null }),
           });
         }
-        patch(job.id, { status: 'done', progress: 100 });
+        patch(job.id, { status: 'done', progress: 100, eta: 0 });
       } catch (e) {
         patch(job.id, { status: e.message === '已取消' ? 'canceled' : 'error', error: e.message, uid: job.uid });
       }

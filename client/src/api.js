@@ -42,6 +42,12 @@ export const api = {
   del: (url, opts) => request('DELETE', url, null, opts),
   token,
 
+  // 站长工具：全站空间 / 全站文件管理
+  adminStorage: () => request('GET', '/api/admin/storage'),
+  adminFiles: (q) => { const p = new URLSearchParams(); if (q?.q) p.set('q', q.q); if (q?.owner_id) p.set('owner_id', q.owner_id); if (q?.type) p.set('type', q.type); if (q?.limit) p.set('limit', q.limit); const s = p.toString(); return request('GET', '/api/admin/files' + (s ? '?' + s : '')); },
+  adminForceDelete: (id) => request('POST', `/api/admin/files/${id}/force-delete`),
+  adminMove: (id, user_id, rel_path) => request('POST', `/api/admin/files/${id}/move`, { user_id, rel_path }),
+
   // 上传：XHR 以获得进度回调
   upload(formData, { onProgress, signal } = {}) {
     return new Promise((resolve, reject) => {
@@ -208,19 +214,24 @@ export const api = {
   },
 
   // 分片断点续传：file >= 20MB 自动走分片通道
-  async uploadChunked(file, { onProgress, signal, parent_id, zone = 'long', ttl, name, relPath } = {}) {
+  async uploadChunked(file, { onProgress, signal, parent_id, zone = 'long', ttl, name, relPath, resumeUid } = {}) {
     transferBegin();
     try {
     const initBody = { name: name || file.name, size: file.size, mime: file.type || 'application/octet-stream', parent_id, zone, ttl, rel_path: relPath || undefined };
-    const init = await request('POST', '/api/upload/init', initBody, { raw: true }).then((r) => r.json());
-    if (!init || !init.uid) { throw new Error('上传初始化失败：' + ((init && (init.error || init.msg)) || '无法获取上传通道，请重试')); }
-    const uid = init.uid;
-    const partSize = init.part_size;
-    const total = init.parts;
-    if (!partSize || !total) { throw new Error('上传参数缺失（分片大小/片数），请刷新页面重试'); }
-
-    // 断点：查已收分片
-    const status = await request('GET', `/api/upload/status?uid=${uid}`, null, { raw: true }).then((r) => r.json());
+    // 断点重试：带 resumeUid 则查其 status 续传，否则新建 init
+    let init, uid, partSize, total;
+    if (resumeUid) {
+      const st = await request('GET', `/api/upload/status?uid=${resumeUid}`, null, { raw: true }).then((r) => r.json()).catch(() => null);
+      if (st && st.uid === resumeUid && st.total === file.size) { uid = resumeUid; partSize = st.part_size || 33554432; total = Math.ceil(file.size / partSize); init = st; }
+      // uid 失效/大小不符 → uid 保持 null，下面走新建 init
+    }
+    if (!uid) {
+      init = await request('POST', '/api/upload/init', initBody, { raw: true }).then((r) => r.json());
+      if (!init || !init.uid) { throw new Error('上传初始化失败：' + ((init && (init.error || init.msg)) || '无法获取上传通道，请重试')); }
+      uid = init.uid; partSize = init.part_size; total = init.parts;
+      if (!partSize || !total) { throw new Error('上传参数缺失（分片大小/片数），请刷新页面重试'); }
+    }
+    const status = await request('GET', `/api/upload/status?uid=${uid}`, null, { raw: true }).then((r) => r.json()).catch(() => ({ received: [], done: 0, missing: Array.from({ length: total }, (_, i) => i) }));
     if (!status || !Array.isArray(status.received)) { /* init 成功但 status 异常, 视为全新 */ }
     const missing = status && status.missing && status.missing.length ? status.missing : Array.from({ length: total }, (_, i) => i);
 

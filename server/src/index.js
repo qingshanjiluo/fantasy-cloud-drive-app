@@ -1533,6 +1533,91 @@ app.delete('/api/users/:id', admin, wrap((req, res) => {
   res.json({ ok: true });
 }));
 
+// ---------- 全站空间查看（站长工具） ----------
+app.get('/api/admin/storage', admin, wrap((req, res) => {
+  // 磁盘总量（storage 所在文件系统）
+  let disk = { total: 0, free: 0 };
+  try { const st = fs.statfsSync ? fs.statfsSync(path.dirname(STORAGE_DIR)) : null; if (st) disk = { total: st.bsize * st.blocks, free: st.bsize * st.bavail }; } catch { /* 非 linux 忽略 */ }
+  // 每用户占用 + 配额
+  const users = db.prepare(`
+    SELECT u.id, u.email, u.display_name, u.tier, u.quota_bytes,
+      COALESCE((SELECT COUNT(*) FROM files f WHERE f.user_id=u.id AND f.is_folder=0 AND f.deleted_at IS NULL),0) file_cnt,
+      COALESCE((SELECT SUM(f.size) FROM files f WHERE f.user_id=u.id AND f.is_folder=0 AND f.deleted_at IS NULL),0) used,
+      COALESCE((SELECT SUM(f.size) FROM files f WHERE f.user_id=u.id AND f.deleted_at IS NOT NULL),0) trash
+    FROM users u ORDER BY u.id
+  `).all();
+  const perUser = users.map((u) => {
+    const q = u.quota_bytes || userQuota(db.prepare('SELECT * FROM users WHERE id=?').get(u.id));
+    const quota = q === Number.MAX_SAFE_INTEGER ? 0 : q;
+    return { ...u, quota, used_pct: quota ? Math.min(100, Math.round((u.used / quota) * 1000) / 10) : 0 };
+  });
+  // 全站按类型
+  const byKind = db.prepare("SELECT COALESCE(kind,'other') k, COUNT(*) c, COALESCE(SUM(size),0) s FROM files WHERE is_folder=0 AND deleted_at IS NULL GROUP BY k ORDER BY s DESC").all();
+  const totalUsed = db.prepare('SELECT COALESCE(SUM(size),0) s, COUNT(*) c FROM files WHERE is_folder=0 AND deleted_at IS NULL').get();
+  const totalTrash = db.prepare('SELECT COALESCE(SUM(size),0) s FROM files WHERE deleted_at IS NOT NULL').get();
+  res.json({ disk, total_used: totalUsed.s, total_files: totalUsed.c, total_trash_bytes: totalTrash.s, by_kind: byKind, users: perUser });
+}));
+
+// ---------- 全站文件管理（站长工具：跨用户列/删/移） ----------
+app.get('/api/admin/files', admin, wrap((req, res) => {
+  const limit = Math.min(500, Number(req.query.limit || 100));
+  const q = String(req.query.q || '').trim();
+  const owner = Number(req.query.owner_id) || 0;
+  const type = String(req.query.type || ''); // file|folder|trash
+  let where = 'f.is_folder=0';
+  const params = [];
+  if (type === 'folder') where = 'f.is_folder=1';
+  if (type === 'trash') where = 'f.deleted_at IS NOT NULL';
+  if (q) { where += ' AND f.original_name LIKE ?'; params.push('%' + q + '%'); }
+  if (owner) { where += ' AND f.user_id=?'; params.push(owner); }
+  const rows = db.prepare(`
+    SELECT f.id, f.user_id, u.email, u.display_name, f.original_name, f.size, f.kind, f.rel_path, f.stored_name, f.deleted_at, f.created_at, f.is_folder
+    FROM files f LEFT JOIN users u ON u.id=f.user_id
+    WHERE ${where} ORDER BY f.id DESC LIMIT ?
+  `).all(...params, limit);
+  const cnt = db.prepare(`SELECT COUNT(*) c FROM files f LEFT JOIN users u ON u.id=f.user_id WHERE ${where.replace('f.is_folder=0','f.is_folder=0')}`).get(...params);
+  res.json({ items: rows, total: q || owner || type !== 'file' ? cnt.c : null, limit });
+}));
+
+app.post('/api/admin/files/:id/force-delete', admin, wrap((req, res) => {
+  const id = Number(req.params.id);
+  const row = db.prepare('SELECT * FROM files WHERE id=?').get(id);
+  if (!row) return res.status(404).json({ error: '文件不存在' });
+  const ids = row.is_folder ? collectSubtree(row.user_id, id) : [id];
+  hardDelete(row.user_id, ids);
+  db.prepare('DELETE FROM activity WHERE user_id=? AND ref=?').run(row.user_id, String(id));
+  logActivity(req.user.sub, 'admin_purge', row.original_name, { target_user: row.user_id, count: ids.length });
+  res.json({ ok: true, deleted: ids.length });
+}));
+
+app.post('/api/admin/files/:id/move', admin, wrap((req, res) => {
+  const id = Number(req.params.id);
+  const row = db.prepare('SELECT * FROM files WHERE id=?').get(id);
+  if (!row) return res.status(404).json({ error: '文件不存在' });
+  const toUser = Number(req.body.user_id);
+  if (!toUser) return res.status(400).json({ error: '目标用户无效' });
+  const target = db.prepare('SELECT * FROM users WHERE id=?').get(toUser);
+  if (!target) return res.status(400).json({ error: '目标用户不存在' });
+  // 目标用户配额检查（移入）
+  const quota = target.quota_bytes || userQuota(target);
+  if (quota !== Number.MAX_SAFE_INTEGER) {
+    const used = usedBytes(toUser);
+    const ids = row.is_folder ? collectSubtree(row.user_id, id) : [id];
+    const moveBytes = ids.reduce((a, i) => a + (db.prepare('SELECT size FROM files WHERE id=?').get(i)?.size || 0), 0);
+    if (used + moveBytes > quota) return res.status(400).json({ error: `目标用户配额不足（缺 ${(moveBytes - (quota - used)) / 1048576 | 0} MB）` });
+  }
+  const ids = row.is_folder ? collectSubtree(row.user_id, id) : [id];
+  const tx = db.transaction(() => {
+    for (const i of ids) {
+      db.prepare('UPDATE files SET user_id=?, rel_path=? WHERE id=?').run(toUser, req.body.rel_path || row.rel_path, i);
+      db.prepare('UPDATE images SET user_id=? WHERE file_id=?').run(toUser, i);
+    }
+  });
+  tx();
+  logActivity(req.user.sub, 'admin_move', row.original_name, { from: row.user_id, to: toUser, count: ids.length });
+  res.json({ ok: true, moved: ids.length });
+}));
+
 // ---------- 下载历史 ----------
 app.get('/api/downloads', auth, wrap((req, res) => {
   const uid = req.user.sub;

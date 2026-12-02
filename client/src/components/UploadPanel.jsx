@@ -2,6 +2,15 @@ import React from 'react';
 import { Icon } from '../ui.jsx';
 import { fmtSize } from '../api.js';
 
+const fmtEta = (sec) => {
+  if (sec == null || !isFinite(sec) || sec <= 0) return '';
+  if (sec < 60) return Math.ceil(sec) + 's';
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  if (m < 60) return m + 'm' + (s ? ' ' + s + 's' : '');
+  return Math.floor(m / 60) + 'h ' + (m % 60) + 'm';
+};
+
 export function UploadPanel({ uploads, onCancel, onRetry, onClose, net }) {
   if (!uploads.length) return null;
   const total = uploads.length;
@@ -46,7 +55,7 @@ export function UploadPanel({ uploads, onCancel, onRetry, onClose, net }) {
             <div className="mt-1 flex items-center justify-between">
               <span className="mono text-[10px] text-muted">
                 {fmtSize(u.size)}
-                {u.chunked && u.speed > 0 ? ` · ${(u.speed / 1024 / 1024).toFixed(1)} MB/s · 分片 ${u.part}/${u.parts}` : u.chunked ? ` · 分片 ${u.part || 0}/${u.parts}` : ''}
+                {u.chunked && u.speed > 0 ? ` · ${(u.speed / 1024 / 1024).toFixed(1)} MB/s · 分片 ${u.part}/${u.parts}${u.eta ? ' · 剩 ' + fmtEta(u.eta) : ''}` : u.chunked ? ` · 分片 ${u.part || 0}/${u.parts}${u.eta ? ' · 剩 ' + fmtEta(u.eta) : ''}` : ''}
               </span>
               <div className="flex gap-1">
                 {u.status === 'error' && (u.uid ? (

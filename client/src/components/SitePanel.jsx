@@ -19,6 +19,20 @@ export function SitePanel() {
   };
   useEffect(load, []);
 
+  // 全站空间 / 全站文件管理
+  const [space, setSpace] = useState(null);
+  const [fFiles, setFFiles] = useState([]);
+  const [fQ, setFQ] = useState('');
+  const [fType, setFType] = useState('file');
+  const [fOwner, setFOwner] = useState('0');
+  const [fBusy, setFBusy] = useState(false);
+  const loadStorage = () => api.adminStorage().then(setSpace).catch((e) => toast.err(e.message));
+  const loadFiles = (over = {}) => { setFBusy(true); const p = { q: over.q ?? fQ, type: over.type ?? fType, owner_id: Number(over.owner_id ?? fOwner) }; api.adminFiles(p).then((d) => setFFiles(d.items || [])).catch((e) => toast.err(e.message)).finally(() => setFBusy(false)); };
+  useEffect(() => { loadStorage(); }, []);
+  const tierName = (t) => roles.find((r) => r.tier === t)?.name || ('lv' + t);
+  const forceDelete = async (f) => { if (!await confirm(`强删「${f.original_name}」（属主 ${f.display_name || f.email}）？彻底删除不可恢复`)) return; try { await api.adminForceDelete(f.id); toast.ok('已彻底删除'); loadFiles(); loadStorage(); } catch (e) { toast.err(e.message); } };
+  const moveFile = async (f) => { const to = prompt('转移到用户 id（数字，输入目标用户 id）：', ''); if (!to) return; try { await api.adminMove(f.id, Number(to)); toast.ok('已转移'); loadFiles(); loadStorage(); } catch (e) { toast.err(e.message); } };
+
   const [inbox, setInbox] = useState([]);
   const [annMode, setAnnMode] = useState('bar');
   // 外观/品牌草稿态（不实时保存）
@@ -443,6 +457,78 @@ export function SitePanel() {
             </div>
           ))}
         </div>
+      </section>
+
+      {/* 全站空间查看 */}
+      <section className="card p-5">
+        <div className="flex items-center justify-between">
+          <h3 className="eyebrow">全站空间</h3>
+          <button className="btn btn-sm" onClick={loadStorage}><Icon name="refresh" size={11} />刷新</button>
+        </div>
+        {space ? (
+          <div className="mt-4 space-y-4">
+            <div className="grid grid-cols-4 gap-3">
+              <div><div className="text-[10px] text-sub">{space.disk.total ? '磁盘总量' : '已用文件'}</div><div className="text-lg font-bold">{space.disk.total ? fmtSize(space.disk.total) : fmtSize(space.total_used)}</div></div>
+              <div><div className="text-[10px] text-sub">{space.disk.total ? '磁盘可用' : '文件数'}</div><div className="text-lg font-bold text-good">{space.disk.total ? fmtSize(space.disk.free) : space.total_files}</div></div>
+              <div><div className="text-[10px] text-sub">全站已用（在档）</div><div className="text-lg font-bold">{fmtSize(space.total_used)}</div></div>
+              <div><div className="text-[10px] text-sub">回收站占用</div><div className="text-lg font-bold text-warn">{fmtSize(space.total_trash_bytes)}</div></div>
+            </div>
+            <div>
+              <div className="text-[10px] text-sub mb-1.5">按类型</div>
+              <div className="flex flex-wrap gap-1.5">{(space.by_kind || []).map((k) => <span key={k.k} className="chip">{k.k} · {fmtSize(k.s)}</span>)}</div>
+            </div>
+            <div>
+              <div className="text-[10px] text-sub mb-1.5">各用户占用 / 配额</div>
+              <table className="w-full border-collapse text-[11.5px]">
+                <thead><tr className="text-sub text-left"><th className="py-1.5 pr-2">用户</th><th>角色</th><th>占用</th><th>配额</th><th className="w-28">使用率</th><th>文件</th></tr></thead>
+                <tbody>{space.users.map((u) => (
+                  <tr key={u.id} className="border-t border-line-soft">
+                    <td className="py-1.5 pr-2"><div>{u.display_name || '—'}</div><div className="text-[9.5px] text-sub">{u.email}</div></td>
+                    <td className="text-sub">{tierName(u.tier)}</td>
+                    <td>{fmtSize(u.used)}</td>
+                    <td className="text-sub">{u.quota ? fmtSize(u.quota) : '不限'}</td>
+                    <td><div className="bar h-1.5"><i style={{ width: `${u.used_pct}%` }} className={u.used_pct >= 95 ? 'bg-bad' : u.used_pct >= 80 ? 'bg-warn' : 'bg-good'} /></div></td>
+                    <td className="text-sub">{u.file_cnt}</td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            </div>
+          </div>
+        ) : <div className="mt-3 text-sub text-xs">加载中…</div>}
+      </section>
+
+      {/* 全站文件管理 */}
+      <section className="card p-5">
+        <div className="flex items-center justify-between">
+          <h3 className="eyebrow">全站文件管理（跨用户）</h3>
+          <button className="btn btn-sm" onClick={() => loadFiles()}><Icon name="refresh" size={11} />刷新</button>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2 items-center">
+          <input id="adm-file-q" className="input w-44" placeholder="按文件名搜索" value={fQ} onChange={(e) => setFQ(e.target.value)} />
+          <select className="input w-36" value={fType} onChange={(e) => { setFType(e.target.value); }}>
+            <option value="file">在档文件</option><option value="folder">文件夹</option><option value="trash">回收站</option>
+          </select>
+          <select className="input w-40" value={fOwner} onChange={(e) => setFOwner(e.target.value)}>
+            <option value="0">全部用户</option>{(space?.users || []).map((u) => <option key={u.id} value={u.id}>{u.display_name || u.email}</option>)}
+          </select>
+          <button className="btn btn-sm" onClick={() => loadFiles({ q: fQ, type: fType, owner_id: Number(fOwner) })}>查询</button>
+        </div>
+        {fBusy && <div className="mt-2 text-[10px] text-sub">查询中…</div>}
+        <table className="w-full border-collapse text-[11.5px] mt-3">
+          <thead><tr className="text-sub text-left"><th className="py-1.5 pr-2">文件</th><th>属主</th><th>大小</th><th>类型</th><th className="text-right pr-3">操作</th></tr></thead>
+          <tbody>{(fFiles || []).map((f) => (
+            <tr key={f.id} className="border-t border-line-soft">
+              <td className="py-1.5 pr-2 max-w-[220px]"><div className="truncate">{f.original_name}</div>{f.deleted_at && <span className="text-[9px] text-bad">回收站</span>}</td>
+              <td className="text-sub">{f.display_name || f.email || ('#' + f.user_id)}</td>
+              <td>{fmtSize(f.size)}</td>
+              <td className="text-sub">{f.is_folder ? '文件夹' : (f.kind || '—')}</td>
+              <td className="text-right pr-3 whitespace-nowrap">
+                <button className="btn btn-ghost btn-sm" onClick={() => moveFile(f)}><Icon name="folder" size={10} />转移</button>
+                <button className="btn btn-ghost btn-sm text-bad" onClick={() => forceDelete(f)}><Icon name="trash" size={10} />强删</button>
+              </td>
+            </tr>
+          ))}{!(fFiles || []).length && <tr><td colSpan={5} className="py-6 text-center text-sub text-xs">无匹配文件</td></tr>}</tbody>
+        </table>
       </section>
 
       {/* 身份组矩阵 */}
