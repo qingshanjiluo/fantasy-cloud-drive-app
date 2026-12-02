@@ -14,11 +14,14 @@ import { startCleanup, lazilyPurgeUser } from './cleanup.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8000);
 const STORAGE_DIR = process.env.STORAGE_DIR || path.resolve(process.cwd(), '..', 'storage');
-const PARTS_DIR = path.join(STORAGE_DIR, 'parts');
+const PARTS_DIR = process.env.PARTS_DIR || path.join(STORAGE_DIR, 'parts');
+// v24: 分片临时目录默认放本机盘（webdav FUSE 不支持分片快速 mkdir），最终合并落盘才走 STORAGE_DIR
+const PARTS_LOCAL = process.env.FCD_PARTS_LOCAL || PARTS_DIR;
 const DEFAULT_QUOTA = Number(process.env.QUOTA_GB || 20) * 1024 * 1024 * 1024;
 const TRASH_DAYS = Number(process.env.TRASH_DAYS || 30);
 fs.mkdirSync(STORAGE_DIR, { recursive: true });
 fs.mkdirSync(PARTS_DIR, { recursive: true });
+fs.mkdirSync(PARTS_LOCAL, { recursive: true });
 
 // ---------- 小工具 ----------
 const normEmail = (v) => String(v || '').trim().toLowerCase();
@@ -427,7 +430,7 @@ app.get('/api/stats', auth, wrap((req, res) => {
 const CHUNKED = multer({
   storage: multer.diskStorage({
     destination: (req, _file, cb) => {
-      const dir = path.join(PARTS_DIR, req.query.uid || 'anon');
+      const dir = path.join(PARTS_LOCAL, req.query.uid || 'anon');
       fs.mkdirSync(dir, { recursive: true });
       cb(null, dir);
     },
@@ -452,7 +455,7 @@ function purgeExpiredUploads() {
     for (const s of stale) {
       db.prepare('DELETE FROM upload_parts WHERE uid=?').run(s.uid);
       db.prepare('DELETE FROM uploads WHERE uid=?').run(s.uid);
-      try { fs.rmSync(path.join(PARTS_DIR, s.uid), { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(path.join(PARTS_LOCAL, s.uid), { recursive: true, force: true }); } catch {}
     }
     if (stale.length) console.log(`[fcd] 清理过期上传断点 ${stale.length} 个`);
   } catch { /* ignore */ }
@@ -552,7 +555,7 @@ app.post('/api/upload/complete', auth, wrap((req, res) => {
   const dest = `${nanoid(16)}-${safeName(up.name)}`;
   const out = fs.createWriteStream(path.join(parentDir, dest));
   out.on('error', (e) => { try { fs.unlinkSync(path.join(parentDir, dest)); } catch {} res.status(500).json({ error: `合并失败：${e.message}` }); });
-  const partDir = path.join(PARTS_DIR, up.uid);
+  const partDir = path.join(PARTS_LOCAL, up.uid);
   const nums = Array.from({ length: expected }, (_, i) => i);
   let failed = false;
   (function pump(i) {
@@ -604,7 +607,7 @@ app.post('/api/upload/abort', auth, wrap((req, res) => {
   if (up) {
     db.prepare('DELETE FROM upload_parts WHERE uid=?').run(up.uid);
     db.prepare('DELETE FROM uploads WHERE uid=?').run(up.uid);
-    try { fs.rmSync(path.join(PARTS_DIR, up.uid), { recursive: true, force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(path.join(PARTS_LOCAL, up.uid), { recursive: true, force: true }); } catch { /* ignore */ }
   }
   res.json({ ok: true });
 }));
@@ -614,7 +617,7 @@ app.post('/api/upload/abort', auth, wrap((req, res) => {
 const upload = multer({
   storage: multer.diskStorage({
     destination: (_req, _f, cb) => {
-      const d = path.join(PARTS_DIR, 'tmp-' + nanoid(8));
+      const d = path.join(PARTS_LOCAL, 'tmp-' + nanoid(8));
       fs.mkdirSync(d, { recursive: true });
       cb(null, d);
     },
